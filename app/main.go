@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 	"strconv"
+    "sync"
 )
 
 func ReadAll(conn net.Conn) ([]byte, error) {
@@ -70,6 +71,10 @@ func toBulkString(s string) string {
 }
 
 func (server *Server) ServeForever() error {
+    values := new(sync.Map)
+
+    var wg sync.WaitGroup
+
 	for {
 		conn, err := server.Listener.Accept()
 		if err != nil {
@@ -114,6 +119,20 @@ func (server *Server) ServeForever() error {
 					_, err = conn.Write([]byte("+PONG\r\n"))
 				case "ECHO":
 					_, err = conn.Write([]byte(toBulkString(args[1])))
+                case "SET":
+                    wg.Add(1)
+                    go func() {
+                        defer wg.Done()
+                        values.Store(args[1], args[2])
+                    }()
+					_, err = conn.Write([]byte("+OK\r\n"))
+                case "GET":
+                    val, found := values.Load(args[1])
+                    if found {
+                        _, err = conn.Write([]byte(toBulkString(val.(string))))
+                    } else {
+                        _, err = conn.Write([]byte("$-1\r\n"))
+                    }
 				default:
 					_, err = conn.Write([]byte("+PONG\r\n"))
 				}
