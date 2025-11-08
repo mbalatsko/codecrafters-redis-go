@@ -1,10 +1,12 @@
 package main
 
 import (
+	"fmt"
 	"io"
 	"log"
 	"net"
 	"os"
+	"strconv"
 )
 
 func ReadAll(conn net.Conn) ([]byte, error) {
@@ -53,6 +55,20 @@ func (server *Server) Start() error {
 	return nil
 }
 
+func nextCrlfIdx(b []byte) int {
+	for i, e := range b {
+		if rune(e) == '\r' && i < len(b)-2 && rune(b[i+1]) == '\n' {
+			return i
+		}
+	}
+
+	return -1
+}
+
+func toBulkString(s string) string {
+	return fmt.Sprintf("$%d\r\n%s\r\n", len([]byte(s)), s)
+}
+
 func (server *Server) ServeForever() error {
 	for {
 		conn, err := server.Listener.Accept()
@@ -71,10 +87,37 @@ func (server *Server) ServeForever() error {
 					log.Println("Error reading from connection: ", err.Error())
 					return
 				}
+				if len(reqBytes) == 0 {
+					return
+				}
 
-                log.Println(string(reqBytes))
+				if rune(reqBytes[0]) != '*' {
+					conn.Write([]byte("-Error\r\n"))
+				}
+				arrLenLastIdx := nextCrlfIdx(reqBytes)
+				arrLen, _ := strconv.Atoi(string(reqBytes[1:arrLenLastIdx]))
+				args := make([]string, arrLen)
 
-				_, err = conn.Write([]byte("+PONG\r\n"))
+				startIdx := arrLenLastIdx + 2
+				for i := range arrLen {
+					switch rune(reqBytes[startIdx]) {
+					case '$':
+						strLenLastIdx := nextCrlfIdx(reqBytes[startIdx+1:])
+						strLen, _ := strconv.Atoi(string(reqBytes[startIdx+1 : startIdx+1+strLenLastIdx]))
+						args[i] = string(reqBytes[startIdx+1+strLenLastIdx+2 : startIdx+1+strLenLastIdx+2+strLen])
+						startIdx = startIdx + 1 + strLenLastIdx + 2 + strLen + 2
+					}
+				}
+
+				switch args[0] {
+				case "PING":
+					_, err = conn.Write([]byte("+PONG\r\n"))
+				case "ECHO":
+					_, err = conn.Write([]byte(toBulkString(args[1])))
+				default:
+					_, err = conn.Write([]byte("+PONG\r\n"))
+				}
+
 				if err != nil {
 					log.Println("Error writing to connection: ", err.Error())
 					return
