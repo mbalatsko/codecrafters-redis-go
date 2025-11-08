@@ -66,11 +66,13 @@ func (server *Server) ServeForever() error {
 			defer conn.Close()
 
 			for {
-				_, err := ReadAll(conn)
+				reqBytes, err := ReadAll(conn)
 				if err != nil {
 					log.Println("Error reading from connection: ", err.Error())
 					return
 				}
+
+                log.Println(string(reqBytes))
 
 				_, err = conn.Write([]byte("+PONG\r\n"))
 				if err != nil {
