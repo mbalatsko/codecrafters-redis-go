@@ -7,7 +7,8 @@ import (
 	"net"
 	"os"
 	"strconv"
-    "sync"
+	"sync"
+	"time"
 )
 
 func ReadAll(conn net.Conn) ([]byte, error) {
@@ -32,6 +33,11 @@ func ReadAll(conn net.Conn) ([]byte, error) {
 			return b, nil
 		}
 	}
+}
+
+type Value struct {
+	val    string
+	expiry int64
 }
 
 type Server struct {
@@ -71,9 +77,9 @@ func toBulkString(s string) string {
 }
 
 func (server *Server) ServeForever() error {
-    values := new(sync.Map)
+	values := new(sync.Map)
 
-    var wg sync.WaitGroup
+	var wg sync.WaitGroup
 
 	for {
 		conn, err := server.Listener.Accept()
@@ -119,20 +125,42 @@ func (server *Server) ServeForever() error {
 					_, err = conn.Write([]byte("+PONG\r\n"))
 				case "ECHO":
 					_, err = conn.Write([]byte(toBulkString(args[1])))
-                case "SET":
-                    wg.Add(1)
-                    go func() {
-                        defer wg.Done()
-                        values.Store(args[1], args[2])
-                    }()
+				case "SET":
+					var expiry int64 = -1
+					if len(args) == 5 {
+						switch args[3] {
+						case "EX":
+							sec, _ := strconv.Atoi(args[4])
+							expiry = time.Now().Add(time.Duration(sec) * time.Second).UnixMilli()
+						case "PX":
+							mili, _ := strconv.Atoi(args[4])
+							expiry = time.Now().Add(time.Duration(mili) * time.Millisecond).UnixMilli()
+						}
+					}
+
+					wg.Add(1)
+					go func() {
+						defer wg.Done()
+						values.Store(args[1], &Value{args[2], expiry})
+					}()
 					_, err = conn.Write([]byte("+OK\r\n"))
-                case "GET":
-                    val, found := values.Load(args[1])
-                    if found {
-                        _, err = conn.Write([]byte(toBulkString(val.(string))))
-                    } else {
-                        _, err = conn.Write([]byte("$-1\r\n"))
-                    }
+				case "GET":
+					rawValI, found := values.Load(args[1])
+					if found {
+						rawVal := rawValI.(*Value)
+						if rawVal.expiry > time.Now().UnixMilli() || rawVal.expiry == -1 {
+							_, err = conn.Write([]byte(toBulkString(rawVal.val)))
+						} else {
+							wg.Add(1)
+							go func() {
+								defer wg.Done()
+								values.Delete(args[1])
+							}()
+							_, err = conn.Write([]byte("$-1\r\n"))
+						}
+					} else {
+						_, err = conn.Write([]byte("$-1\r\n"))
+					}
 				default:
 					_, err = conn.Write([]byte("+PONG\r\n"))
 				}
