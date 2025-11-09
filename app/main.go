@@ -199,6 +199,14 @@ func handleLrange(conn *net.Conn, args []string, lStore *sync.Map, wg *sync.Wait
 	}
 
 	l := lI.([]string)
+	if start < 0 {
+		start = max(0, start+len(l))
+	}
+
+	if stop < 0 {
+		stop = max(0, stop+len(l))
+	}
+
 	if start >= len(l) || start > stop {
 		_, err := (*conn).Write([]byte(toArrayResp(make([]string, 0))))
 		return err
