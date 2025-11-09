@@ -59,6 +59,14 @@ func toIntegerResp(i int) string {
 	return fmt.Sprintf(":%d\r\n", i)
 }
 
+func toArrayResp(s []string) string {
+	resp := fmt.Sprintf("*%d\r\n", len(s))
+	for i := range s {
+		resp = fmt.Sprintf("%s%s", resp, toBulkStringResp(s[i]))
+	}
+	return resp
+}
+
 func sendErrorResponse(conn *net.Conn, err error) error {
 	_, err = (*conn).Write([]byte(fmt.Sprintf("-%s\r\n", err.Error())))
 	return err
@@ -162,6 +170,45 @@ func handleRpush(conn *net.Conn, args []string, lStore *sync.Map, wg *sync.WaitG
 	}
 }
 
+func handleLrange(conn *net.Conn, args []string, lStore *sync.Map, wg *sync.WaitGroup) error {
+	if len(args) != 3 {
+		err := sendErrorResponse(conn, ErrInvalidArgsNumber)
+		return err
+	}
+
+	lKey := args[0]
+
+	start, err := strconv.Atoi(args[1])
+	if err != nil {
+		err = sendErrorResponse(conn, ErrInvalidArg)
+		return err
+	}
+
+	stop, err := strconv.Atoi(args[2])
+	if err != nil {
+		err = sendErrorResponse(conn, ErrInvalidArg)
+		return err
+	}
+
+	wg.Add(1)
+	lI, ok := lStore.Load(lKey)
+	wg.Done()
+	if !ok {
+		_, err := (*conn).Write([]byte(toArrayResp(make([]string, 0))))
+		return err
+	}
+
+	l := lI.([]string)
+	if start >= len(l) || start > stop {
+		_, err := (*conn).Write([]byte(toArrayResp(make([]string, 0))))
+		return err
+	}
+
+	stop = min(stop, len(l)-1)
+	_, err = (*conn).Write([]byte(toArrayResp(l[start : stop+1])))
+	return err
+}
+
 func (server *Server) ServeForever() error {
 	kvStore := new(sync.Map)
 	lStore := new(sync.Map)
@@ -207,6 +254,8 @@ func (server *Server) ServeForever() error {
 					err = handleGet(&conn, args[1:], kvStore, &kvWg)
 				case "RPUSH":
 					err = handleRpush(&conn, args[1:], lStore, &lWg)
+				case "LRANGE":
+					err = handleLrange(&conn, args[1:], lStore, &lWg)
 				default:
 					err = sendErrorResponse(&conn, ErrUnknownCommand)
 				}
