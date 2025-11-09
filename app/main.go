@@ -8,6 +8,7 @@ import (
 	"log"
 	"net"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -157,17 +158,43 @@ func handleRpush(conn *net.Conn, args []string, lStore *sync.Map, wg *sync.WaitG
 	defer wg.Done()
 
 	lI, ok := lStore.Load(lKey)
-	if ok {
-		l, _ := lI.([]string)
-		l = append(l, lNewValues...)
-		lStore.Store(lKey, l)
-		_, err := (*conn).Write([]byte(toIntegerResp(len(l))))
-		return err
-	} else {
+	if !ok {
 		lStore.Store(lKey, lNewValues)
 		_, err := (*conn).Write([]byte(toIntegerResp(len(lNewValues))))
 		return err
 	}
+
+	l, _ := lI.([]string)
+	l = append(l, lNewValues...)
+	lStore.Store(lKey, l)
+	_, err := (*conn).Write([]byte(toIntegerResp(len(l))))
+	return err
+}
+
+func handleLpush(conn *net.Conn, args []string, lStore *sync.Map, wg *sync.WaitGroup) error {
+	if len(args) < 2 {
+		err := sendErrorResponse(conn, ErrInvalidArgsNumber)
+		return err
+	}
+	lKey := args[0]
+	lNewValues := args[1:]
+	slices.Reverse(lNewValues)
+
+	wg.Add(1)
+	defer wg.Done()
+
+	lI, ok := lStore.Load(lKey)
+	if !ok {
+		lStore.Store(lKey, lNewValues)
+		_, err := (*conn).Write([]byte(toIntegerResp(len(lNewValues))))
+		return err
+	}
+
+	l, _ := lI.([]string)
+	l = append(lNewValues, l...)
+	lStore.Store(lKey, l)
+	_, err := (*conn).Write([]byte(toIntegerResp(len(l))))
+	return err
 }
 
 func handleLrange(conn *net.Conn, args []string, lStore *sync.Map, wg *sync.WaitGroup) error {
