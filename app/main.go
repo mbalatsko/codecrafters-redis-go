@@ -289,6 +289,8 @@ func (server *Server) ServeForever() error {
 					err = handleGet(&conn, args[1:], kvStore, &kvWg)
 				case "RPUSH":
 					err = handleRpush(&conn, args[1:], lStore, &lWg)
+				case "LPUSH":
+					err = handleLpush(&conn, args[1:], lStore, &lWg)
 				case "LRANGE":
 					err = handleLrange(&conn, args[1:], lStore, &lWg)
 				default:
