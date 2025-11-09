@@ -1,39 +1,28 @@
 package main
 
 import (
+	"bufio"
+	"errors"
 	"fmt"
 	"io"
 	"log"
 	"net"
 	"os"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
 
-func ReadAll(conn net.Conn) ([]byte, error) {
-	const buffSize = 512
-	b := make([]byte, 0, buffSize)
-	for {
-		n, err := conn.Read(b[len(b):cap(b)])
-		b = b[:len(b)+n]
-		if err != nil {
-			if err == io.EOF {
-				err = nil
-			}
-			return b, err
-		}
+var (
+	ErrUnknownCommand    = errors.New("unknown command")
+	ErrInvalidArgsNumber = errors.New("invalid number of arguments")
+	ErrInvalidCommandArg = errors.New("invalid command argument")
+	ErrInvalidArg        = errors.New("invalid argument")
 
-		if len(b) == cap(b) {
-			// Add more capacity (let append pick how much).
-			b = append(b, 0)[:len(b)]
-		}
-
-		if n < buffSize {
-			return b, nil
-		}
-	}
-}
+	NullBulkString = "$-1\r\n"
+	OkResp         = "+OK\r\n"
+)
 
 type Value struct {
 	val    string
@@ -62,24 +51,123 @@ func (server *Server) Start() error {
 	return nil
 }
 
-func nextCrlfIdx(b []byte) int {
-	for i, e := range b {
-		if rune(e) == '\r' && i < len(b)-2 && rune(b[i+1]) == '\n' {
-			return i
-		}
-	}
-
-	return -1
-}
-
-func toBulkString(s string) string {
+func toBulkStringResp(s string) string {
 	return fmt.Sprintf("$%d\r\n%s\r\n", len([]byte(s)), s)
 }
 
-func (server *Server) ServeForever() error {
-	values := new(sync.Map)
+func toIntegerResp(i int) string {
+	return fmt.Sprintf(":%d\r\n", i)
+}
 
-	var wg sync.WaitGroup
+func sendErrorResponse(conn *net.Conn, err error) error {
+	_, err = (*conn).Write([]byte(fmt.Sprintf("-%s\r\n", err.Error())))
+	return err
+}
+
+func handlePing(conn *net.Conn) error {
+	_, err := (*conn).Write([]byte("+PONG\r\n"))
+	return err
+}
+
+func handleEcho(conn *net.Conn, args []string) error {
+	if len(args) != 1 {
+		err := sendErrorResponse(conn, ErrInvalidArgsNumber)
+		return err
+	}
+	_, err := (*conn).Write([]byte(toBulkStringResp(args[0])))
+	return err
+}
+
+func handleSet(conn *net.Conn, args []string, kvStore *sync.Map, wg *sync.WaitGroup) error {
+	if len(args) != 2 && len(args) != 4 {
+		err := sendErrorResponse(conn, ErrInvalidArgsNumber)
+		return err
+	}
+	var expiry int64 = -1
+	if len(args) == 4 {
+		switch strings.ToUpper(args[2]) {
+		case "EX":
+			sec, err := strconv.Atoi(args[3])
+			if err != nil {
+				err = sendErrorResponse(conn, ErrInvalidArg)
+				return err
+			}
+			expiry = time.Now().Add(time.Duration(sec) * time.Second).UnixMilli()
+		case "PX":
+			mili, err := strconv.Atoi(args[3])
+			if err != nil {
+				err = sendErrorResponse(conn, ErrInvalidArg)
+				return err
+			}
+			expiry = time.Now().Add(time.Duration(mili) * time.Millisecond).UnixMilli()
+		default:
+			err := sendErrorResponse(conn, ErrInvalidCommandArg)
+			return err
+		}
+	}
+	wg.Add(1)
+	kvStore.Store(args[0], &Value{args[1], expiry})
+	wg.Done()
+	_, err := (*conn).Write([]byte(OkResp))
+	return err
+}
+
+func handleGet(conn *net.Conn, args []string, kvStore *sync.Map, wg *sync.WaitGroup) error {
+	if len(args) != 1 {
+		err := sendErrorResponse(conn, ErrInvalidArgsNumber)
+		return err
+	}
+	wg.Add(1)
+	defer wg.Done()
+	rawValI, found := kvStore.Load(args[0])
+
+	if found {
+		rawVal := rawValI.(*Value)
+		if rawVal.expiry > time.Now().UnixMilli() || rawVal.expiry == -1 {
+			_, err := (*conn).Write([]byte(toBulkStringResp(rawVal.val)))
+			return err
+		} else {
+			kvStore.Delete(args[0])
+			_, err := (*conn).Write([]byte(NullBulkString))
+			return err
+		}
+	} else {
+		_, err := (*conn).Write([]byte(NullBulkString))
+		return err
+	}
+}
+
+func handleRpush(conn *net.Conn, args []string, lStore *sync.Map, wg *sync.WaitGroup) error {
+	if len(args) < 2 {
+		err := sendErrorResponse(conn, ErrInvalidArgsNumber)
+		return err
+	}
+	lKey := args[0]
+	lNewValues := args[1:]
+
+	wg.Add(1)
+	defer wg.Done()
+
+	lI, ok := lStore.Load(lKey)
+	if ok {
+		l, _ := lI.([]string)
+		l = append(l, lNewValues...)
+		lStore.Store(lKey, l)
+		_, err := (*conn).Write([]byte(toIntegerResp(len(l))))
+		return err
+	} else {
+		lStore.Store(lKey, lNewValues)
+		_, err := (*conn).Write([]byte(toIntegerResp(len(lNewValues))))
+		return err
+	}
+}
+
+func (server *Server) ServeForever() error {
+	kvStore := new(sync.Map)
+	lStore := new(sync.Map)
+
+	var kvWg sync.WaitGroup
+	var lWg sync.WaitGroup
 
 	for {
 		conn, err := server.Listener.Accept()
@@ -93,76 +181,34 @@ func (server *Server) ServeForever() error {
 			defer conn.Close()
 
 			for {
-				reqBytes, err := ReadAll(conn)
+				r := bufio.NewReaderSize(conn, 32*1024)
+				args, err := readRequest(r)
 				if err != nil {
-					log.Println("Error reading from connection: ", err.Error())
-					return
-				}
-				if len(reqBytes) == 0 {
-					return
-				}
-
-				if rune(reqBytes[0]) != '*' {
-					conn.Write([]byte("-Error\r\n"))
-				}
-				arrLenLastIdx := nextCrlfIdx(reqBytes)
-				arrLen, _ := strconv.Atoi(string(reqBytes[1:arrLenLastIdx]))
-				args := make([]string, arrLen)
-
-				startIdx := arrLenLastIdx + 2
-				for i := range arrLen {
-					switch rune(reqBytes[startIdx]) {
-					case '$':
-						strLenLastIdx := nextCrlfIdx(reqBytes[startIdx+1:])
-						strLen, _ := strconv.Atoi(string(reqBytes[startIdx+1 : startIdx+1+strLenLastIdx]))
-						args[i] = string(reqBytes[startIdx+1+strLenLastIdx+2 : startIdx+1+strLenLastIdx+2+strLen])
-						startIdx = startIdx + 1 + strLenLastIdx + 2 + strLen + 2
+					if errors.Is(err, io.EOF) {
+						return
 					}
+
+					err = sendErrorResponse(&conn, err)
+					if err != nil {
+						log.Println("Error writing to connection: ", err.Error())
+						return
+					}
+					continue
 				}
 
-				switch args[0] {
+				switch strings.ToUpper(args[0]) {
 				case "PING":
-					_, err = conn.Write([]byte("+PONG\r\n"))
+					err = handlePing(&conn)
 				case "ECHO":
-					_, err = conn.Write([]byte(toBulkString(args[1])))
+					err = handleEcho(&conn, args[1:])
 				case "SET":
-					var expiry int64 = -1
-					if len(args) == 5 {
-						switch args[3] {
-						case "EX":
-							sec, _ := strconv.Atoi(args[4])
-							expiry = time.Now().Add(time.Duration(sec) * time.Second).UnixMilli()
-						case "PX":
-							mili, _ := strconv.Atoi(args[4])
-							expiry = time.Now().Add(time.Duration(mili) * time.Millisecond).UnixMilli()
-						}
-					}
-
-					wg.Add(1)
-					go func() {
-						defer wg.Done()
-						values.Store(args[1], &Value{args[2], expiry})
-					}()
-					_, err = conn.Write([]byte("+OK\r\n"))
+					err = handleSet(&conn, args[1:], kvStore, &kvWg)
 				case "GET":
-					rawValI, found := values.Load(args[1])
-					if found {
-						rawVal := rawValI.(*Value)
-						if rawVal.expiry > time.Now().UnixMilli() || rawVal.expiry == -1 {
-							_, err = conn.Write([]byte(toBulkString(rawVal.val)))
-						} else {
-							wg.Add(1)
-							go func() {
-								defer wg.Done()
-								values.Delete(args[1])
-							}()
-							_, err = conn.Write([]byte("$-1\r\n"))
-						}
-					} else {
-						_, err = conn.Write([]byte("$-1\r\n"))
-					}
+					err = handleGet(&conn, args[1:], kvStore, &kvWg)
+				case "RPUSH":
+					err = handleRpush(&conn, args[1:], lStore, &lWg)
 				default:
-					_, err = conn.Write([]byte("+PONG\r\n"))
+					err = sendErrorResponse(&conn, ErrUnknownCommand)
 				}
 
 				if err != nil {
