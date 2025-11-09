@@ -201,6 +201,49 @@ func handleLpush(conn *net.Conn, args []string, lStore *sync.Map, wg *sync.WaitG
 	return err
 }
 
+func handleLpop(conn *net.Conn, args []string, lStore *sync.Map, wg *sync.WaitGroup) error {
+	if len(args) < 1 {
+		err := sendErrorResponse(conn, ErrInvalidArgsNumber)
+		return err
+	}
+	lKey := args[0]
+
+	wg.Add(1)
+	defer wg.Done()
+
+	lI, ok := lStore.Load(lKey)
+	if !ok {
+		_, err := (*conn).Write([]byte(NullBulkString))
+		return err
+	}
+
+	l, _ := lI.([]string)
+	from := 1
+	if len(args) == 2 {
+		fromParsed, err := strconv.Atoi(args[1])
+		from = min(fromParsed, len(l))
+		if err != nil {
+			err = sendErrorResponse(conn, ErrInvalidArg)
+			return err
+		}
+	}
+
+	if len(l[from:]) == 0 {
+		lStore.Delete(lKey)
+	} else {
+		lStore.Store(lKey, l[from:])
+	}
+
+	if len(args) == 1 {
+		_, err := (*conn).Write([]byte(toBulkStringResp(l[0])))
+		return err
+	}
+
+	_, err := (*conn).Write([]byte(toArrayResp(l[:from])))
+	return err
+
+}
+
 func handleLrange(conn *net.Conn, args []string, lStore *sync.Map, wg *sync.WaitGroup) error {
 	if len(args) != 3 {
 		err := sendErrorResponse(conn, ErrInvalidArgsNumber)
@@ -316,6 +359,8 @@ func (server *Server) ServeForever() error {
 					err = handleRpush(&conn, args[1:], lStore, &lWg)
 				case "LPUSH":
 					err = handleLpush(&conn, args[1:], lStore, &lWg)
+				case "LPOP":
+					err = handleLpop(&conn, args[1:], lStore, &lWg)
 				case "LRANGE":
 					err = handleLrange(&conn, args[1:], lStore, &lWg)
 				case "LLEN":
