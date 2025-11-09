@@ -73,7 +73,11 @@ func sendErrorResponse(conn *net.Conn, err error) error {
 	return err
 }
 
-func handlePing(conn *net.Conn) error {
+func handlePing(conn *net.Conn, args []string) error {
+	if len(args) != 0 {
+		err := sendErrorResponse(conn, ErrInvalidArgsNumber)
+		return err
+	}
 	_, err := (*conn).Write([]byte("+PONG\r\n"))
 	return err
 }
@@ -244,6 +248,27 @@ func handleLrange(conn *net.Conn, args []string, lStore *sync.Map, wg *sync.Wait
 	return err
 }
 
+func handleLlen(conn *net.Conn, args []string, lStore *sync.Map, wg *sync.WaitGroup) error {
+	if len(args) != 1 {
+		err := sendErrorResponse(conn, ErrInvalidArgsNumber)
+		return err
+	}
+
+	lKey := args[0]
+
+	wg.Add(1)
+	lI, ok := lStore.Load(lKey)
+	wg.Done()
+	if !ok {
+		_, err := (*conn).Write([]byte(toIntegerResp(0)))
+		return err
+	}
+
+	l := lI.([]string)
+	_, err := (*conn).Write([]byte(toIntegerResp(len(l))))
+	return err
+}
+
 func (server *Server) ServeForever() error {
 	kvStore := new(sync.Map)
 	lStore := new(sync.Map)
@@ -280,7 +305,7 @@ func (server *Server) ServeForever() error {
 
 				switch strings.ToUpper(args[0]) {
 				case "PING":
-					err = handlePing(&conn)
+					err = handlePing(&conn, args[1:])
 				case "ECHO":
 					err = handleEcho(&conn, args[1:])
 				case "SET":
@@ -293,6 +318,8 @@ func (server *Server) ServeForever() error {
 					err = handleLpush(&conn, args[1:], lStore, &lWg)
 				case "LRANGE":
 					err = handleLrange(&conn, args[1:], lStore, &lWg)
+				case "LLEN":
+					err = handleLlen(&conn, args[1:], lStore, &lWg)
 				default:
 					err = sendErrorResponse(&conn, ErrUnknownCommand)
 				}
