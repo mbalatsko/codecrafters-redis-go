@@ -20,6 +20,8 @@ var (
 	ErrInvalidCommandArg = errors.New("invalid command argument")
 	ErrInvalidArg        = errors.New("invalid argument")
 	ErrInvalidType       = errors.New("invalid type")
+	ErrZeroStreamId      = errors.New("ERR The ID specified in XADD must be greater than 0-0")
+	ErrInvalidStreamId   = errors.New("ERR The ID specified in XADD is equal or smaller than the target stream top item")
 
 	NullBulkString = "$-1\r\n"
 	NullArray      = "*-1\r\n"
@@ -361,6 +363,35 @@ func handleLlen(conn *net.Conn, args []string, lStore *LStore, typeMapping *sync
 	return err
 }
 
+func parseStreamID(idS string) (int, int, error) {
+	idParts := strings.Split(idS, "-")
+	if len(idParts) != 2 {
+		return 0, 0, ErrInvalidStreamId
+	}
+
+	millisecondsTime, err := strconv.Atoi(idParts[0])
+	if err != nil {
+		return 0, 0, ErrInvalidStreamId
+	}
+
+	sequenceNumber, err := strconv.Atoi(idParts[1])
+	if err != nil {
+		return 0, 0, ErrInvalidStreamId
+	}
+
+	if millisecondsTime == 0 && sequenceNumber == 0 {
+		return 0, 0, ErrZeroStreamId
+	}
+
+	return millisecondsTime, sequenceNumber, nil
+}
+
+type StreamElement struct {
+	idMili   int
+	idSeqNum int
+	entry    map[string]string
+}
+
 func handleXadd(conn *net.Conn, args []string, streamStore *sync.Map, typeMapping *sync.Map) error {
 	if len(args) < 4 || len(args)%2 != 0 {
 		err := sendErrorResponse(conn, ErrInvalidArgsNumber)
@@ -374,7 +405,12 @@ func handleXadd(conn *net.Conn, args []string, streamStore *sync.Map, typeMappin
 
 	entry := make(map[string]string)
 
-	entry["id"] = args[1]
+	idS := args[1]
+	idMili, idSeqNum, err := parseStreamID(idS)
+	if err != nil {
+		err := sendErrorResponse(conn, err)
+		return err
+	}
 
 	entry_parts := args[2:]
 	for i := 0; i < len(entry_parts); i += 2 {
@@ -383,15 +419,23 @@ func handleXadd(conn *net.Conn, args []string, streamStore *sync.Map, typeMappin
 
 	lI, ok := streamStore.Load(key)
 	if ok {
-		l := lI.([]map[string]string)
-		l = append(l, entry)
+		l := lI.([]StreamElement)
+
+		lastEntry := l[len(l)-1]
+
+		if lastEntry.idMili > idMili || (lastEntry.idMili <= idMili && lastEntry.idSeqNum >= idSeqNum) {
+			err := sendErrorResponse(conn, ErrInvalidStreamId)
+			return err
+		}
+
+		l = append(l, StreamElement{idMili, idSeqNum, entry})
 		streamStore.Store(key, l)
 	} else {
-		streamStore.Store(key, []map[string]string{entry})
+		streamStore.Store(key, []StreamElement{StreamElement{idMili, idSeqNum, entry}})
 	}
 
 	storeKeyType(key, TypeStream, typeMapping)
-	_, err := (*conn).Write([]byte(toBulkStringResp(entry["id"])))
+	_, err = (*conn).Write([]byte(toBulkStringResp(idS)))
 	return err
 }
 
