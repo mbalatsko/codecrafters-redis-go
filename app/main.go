@@ -19,10 +19,16 @@ var (
 	ErrInvalidArgsNumber = errors.New("invalid number of arguments")
 	ErrInvalidCommandArg = errors.New("invalid command argument")
 	ErrInvalidArg        = errors.New("invalid argument")
+	ErrInvalidType       = errors.New("invalid type")
 
 	NullBulkString = "$-1\r\n"
 	NullArray      = "*-1\r\n"
 	OkResp         = "+OK\r\n"
+
+	TypeNone   = "none"
+	TypeString = "string"
+	TypeArray  = "array"
+	TypeStream = "stream"
 )
 
 type Value struct {
@@ -77,6 +83,23 @@ func sendErrorResponse(conn *net.Conn, err error) error {
 	return err
 }
 
+func isTypeAllowedForKey(t string, k string, typeMapping *sync.Map) bool {
+	actualI, found := typeMapping.Load(k)
+	if !found {
+		return true
+	}
+	actual := actualI.(string)
+	return t == actual
+}
+
+func storeKeyType(k string, t string, typeMapping *sync.Map) {
+	typeMapping.Store(k, t)
+}
+
+func deleteKeyType(k string, typeMapping *sync.Map) {
+	typeMapping.Delete(k)
+}
+
 func handlePing(conn *net.Conn, args []string) error {
 	if len(args) != 0 {
 		err := sendErrorResponse(conn, ErrInvalidArgsNumber)
@@ -95,11 +118,18 @@ func handleEcho(conn *net.Conn, args []string) error {
 	return err
 }
 
-func handleSet(conn *net.Conn, args []string, kvStore *sync.Map) error {
+func handleSet(conn *net.Conn, args []string, kvStore *sync.Map, typeMapping *sync.Map) error {
 	if len(args) != 2 && len(args) != 4 {
 		err := sendErrorResponse(conn, ErrInvalidArgsNumber)
 		return err
 	}
+
+	key := args[0]
+	if !isTypeAllowedForKey(TypeString, key, typeMapping) {
+		err := sendErrorResponse(conn, ErrInvalidType)
+		return err
+	}
+
 	var expiry int64 = -1
 	if len(args) == 4 {
 		switch strings.ToUpper(args[2]) {
@@ -123,18 +153,25 @@ func handleSet(conn *net.Conn, args []string, kvStore *sync.Map) error {
 		}
 	}
 
-	kvStore.Store(args[0], &Value{args[1], expiry})
+	kvStore.Store(key, &Value{args[1], expiry})
+	storeKeyType(key, TypeString, typeMapping)
 	_, err := (*conn).Write([]byte(OkResp))
 	return err
 }
 
-func handleGet(conn *net.Conn, args []string, kvStore *sync.Map) error {
+func handleGet(conn *net.Conn, args []string, kvStore *sync.Map, typeMapping *sync.Map) error {
 	if len(args) != 1 {
 		err := sendErrorResponse(conn, ErrInvalidArgsNumber)
 		return err
 	}
 
-	rawValI, found := kvStore.Load(args[0])
+	key := args[0]
+	if !isTypeAllowedForKey(TypeString, key, typeMapping) {
+		err := sendErrorResponse(conn, ErrInvalidType)
+		return err
+	}
+
+	rawValI, found := kvStore.Load(key)
 
 	if found {
 		rawVal := rawValI.(*Value)
@@ -142,7 +179,8 @@ func handleGet(conn *net.Conn, args []string, kvStore *sync.Map) error {
 			_, err := (*conn).Write([]byte(toBulkStringResp(rawVal.val)))
 			return err
 		} else {
-			kvStore.Delete(args[0])
+			kvStore.Delete(key)
+			deleteKeyType(key, typeMapping)
 			_, err := (*conn).Write([]byte(NullBulkString))
 			return err
 		}
@@ -152,61 +190,70 @@ func handleGet(conn *net.Conn, args []string, kvStore *sync.Map) error {
 	}
 }
 
-func handleType(conn *net.Conn, args []string, kvStore *sync.Map) error {
+func handleType(conn *net.Conn, args []string, typeMapping *sync.Map) error {
 	if len(args) != 1 {
 		err := sendErrorResponse(conn, ErrInvalidArgsNumber)
 		return err
 	}
 
-	rawValI, found := kvStore.Load(args[0])
-
-	if found {
-		rawVal := rawValI.(*Value)
-		if rawVal.expiry > time.Now().UnixMilli() || rawVal.expiry == -1 {
-			_, err := (*conn).Write([]byte(toSimpleString("string")))
-			return err
-		} else {
-			_, err := (*conn).Write([]byte(toSimpleString("none")))
-			return err
-		}
-	} else {
-		_, err := (*conn).Write([]byte(toSimpleString("none")))
+	key := args[0]
+	tI, ok := typeMapping.Load(key)
+	if !ok {
+		_, err := (*conn).Write([]byte(toSimpleString(TypeNone)))
 		return err
 	}
+	_, err := (*conn).Write([]byte(toSimpleString(tI.(string))))
+	return err
 }
 
-func handleRpush(conn *net.Conn, args []string, lStore *LStore) error {
+func handleRpush(conn *net.Conn, args []string, lStore *LStore, typeMapping *sync.Map) error {
 	if len(args) < 2 {
 		err := sendErrorResponse(conn, ErrInvalidArgsNumber)
 		return err
 	}
 	lKey := args[0]
+	if !isTypeAllowedForKey(TypeArray, lKey, typeMapping) {
+		err := sendErrorResponse(conn, ErrInvalidType)
+		return err
+	}
+
 	lNewValues := args[1:]
 
 	n := lStore.rpush(lKey, lNewValues...)
+	storeKeyType(lKey, TypeArray, typeMapping)
 	_, err := (*conn).Write([]byte(toIntegerResp(n)))
 	return err
 }
 
-func handleLpush(conn *net.Conn, args []string, lStore *LStore) error {
+func handleLpush(conn *net.Conn, args []string, lStore *LStore, typeMapping *sync.Map) error {
 	if len(args) < 2 {
 		err := sendErrorResponse(conn, ErrInvalidArgsNumber)
 		return err
 	}
 	lKey := args[0]
+	if !isTypeAllowedForKey(TypeArray, lKey, typeMapping) {
+		err := sendErrorResponse(conn, ErrInvalidType)
+		return err
+	}
+
 	lNewValues := args[1:]
 
 	n := lStore.lpush(lKey, lNewValues...)
+	storeKeyType(lKey, TypeArray, typeMapping)
 	_, err := (*conn).Write([]byte(toIntegerResp(n)))
 	return err
 }
 
-func handleBlpop(conn *net.Conn, args []string, lStore *LStore) error {
+func handleBlpop(conn *net.Conn, args []string, lStore *LStore, typeMapping *sync.Map) error {
 	if len(args) != 2 {
 		err := sendErrorResponse(conn, ErrInvalidArgsNumber)
 		return err
 	}
 	lKey := args[0]
+	if !isTypeAllowedForKey(TypeArray, lKey, typeMapping) {
+		err := sendErrorResponse(conn, ErrInvalidType)
+		return err
+	}
 
 	timeout, err := strconv.ParseFloat(args[1], 64)
 	if err != nil {
@@ -214,10 +261,11 @@ func handleBlpop(conn *net.Conn, args []string, lStore *LStore) error {
 		return err
 	}
 
-	log.Println(lKey, timeout)
+	storeKeyType(lKey, TypeArray, typeMapping)
 	res := lStore.blpop(lKey, timeout)
 
 	if len(res) == 0 {
+		deleteKeyType(lKey, typeMapping)
 		_, err := (*conn).Write([]byte(NullArray))
 		return err
 	}
@@ -226,12 +274,16 @@ func handleBlpop(conn *net.Conn, args []string, lStore *LStore) error {
 	return err
 }
 
-func handleLpop(conn *net.Conn, args []string, lStore *LStore) error {
+func handleLpop(conn *net.Conn, args []string, lStore *LStore, typeMapping *sync.Map) error {
 	if len(args) < 1 {
 		err := sendErrorResponse(conn, ErrInvalidArgsNumber)
 		return err
 	}
 	lKey := args[0]
+	if !isTypeAllowedForKey(TypeArray, lKey, typeMapping) {
+		err := sendErrorResponse(conn, ErrInvalidType)
+		return err
+	}
 
 	n := 1
 	if len(args) == 2 {
@@ -243,11 +295,15 @@ func handleLpop(conn *net.Conn, args []string, lStore *LStore) error {
 		}
 	}
 
-	res := lStore.lpop(lKey, n)
+	res, keyRemoved := lStore.lpop(lKey, n)
 
 	if len(res) == 0 {
 		_, err := (*conn).Write([]byte(NullBulkString))
 		return err
+	}
+
+	if keyRemoved {
+		deleteKeyType(lKey, typeMapping)
 	}
 
 	if len(args) == 1 {
@@ -259,13 +315,17 @@ func handleLpop(conn *net.Conn, args []string, lStore *LStore) error {
 	return err
 }
 
-func handleLrange(conn *net.Conn, args []string, lStore *LStore) error {
+func handleLrange(conn *net.Conn, args []string, lStore *LStore, typeMapping *sync.Map) error {
 	if len(args) != 3 {
 		err := sendErrorResponse(conn, ErrInvalidArgsNumber)
 		return err
 	}
 
 	lKey := args[0]
+	if !isTypeAllowedForKey(TypeArray, lKey, typeMapping) {
+		err := sendErrorResponse(conn, ErrInvalidType)
+		return err
+	}
 
 	start, err := strconv.Atoi(args[1])
 	if err != nil {
@@ -284,22 +344,63 @@ func handleLrange(conn *net.Conn, args []string, lStore *LStore) error {
 	return err
 }
 
-func handleLlen(conn *net.Conn, args []string, lStore *LStore) error {
+func handleLlen(conn *net.Conn, args []string, lStore *LStore, typeMapping *sync.Map) error {
 	if len(args) != 1 {
 		err := sendErrorResponse(conn, ErrInvalidArgsNumber)
 		return err
 	}
 
 	lKey := args[0]
+	if !isTypeAllowedForKey(TypeArray, lKey, typeMapping) {
+		err := sendErrorResponse(conn, ErrInvalidType)
+		return err
+	}
 
 	l := lStore.llen(lKey)
 	_, err := (*conn).Write([]byte(toIntegerResp(l)))
 	return err
 }
 
+func handleXadd(conn *net.Conn, args []string, streamStore *sync.Map, typeMapping *sync.Map) error {
+	if len(args) < 4 || len(args)%2 != 0 {
+		err := sendErrorResponse(conn, ErrInvalidArgsNumber)
+		return err
+	}
+	key := args[0]
+	if !isTypeAllowedForKey(TypeStream, key, typeMapping) {
+		err := sendErrorResponse(conn, ErrInvalidType)
+		return err
+	}
+
+	entry := make(map[string]string)
+
+	entry["id"] = args[1]
+
+	entry_parts := args[2:]
+	for i := 0; i < len(entry_parts); i += 2 {
+		entry[entry_parts[i]] = entry_parts[i+1]
+	}
+
+	lI, ok := streamStore.Load(key)
+	if ok {
+		l := lI.([]map[string]string)
+		l = append(l, entry)
+		streamStore.Store(key, l)
+	} else {
+		streamStore.Store(key, []map[string]string{entry})
+	}
+
+	storeKeyType(key, TypeStream, typeMapping)
+	_, err := (*conn).Write([]byte(toBulkStringResp(entry["id"])))
+	return err
+}
+
 func (server *Server) ServeForever() error {
+	typeMapping := new(sync.Map)
+
 	kvStore := new(sync.Map)
 	lStore := newLStore()
+	streamStore := new(sync.Map)
 
 	for {
 		conn, err := server.Listener.Accept()
@@ -334,23 +435,25 @@ func (server *Server) ServeForever() error {
 				case "ECHO":
 					err = handleEcho(&conn, args[1:])
 				case "SET":
-					err = handleSet(&conn, args[1:], kvStore)
+					err = handleSet(&conn, args[1:], kvStore, typeMapping)
 				case "GET":
-					err = handleGet(&conn, args[1:], kvStore)
+					err = handleGet(&conn, args[1:], kvStore, typeMapping)
 				case "RPUSH":
-					err = handleRpush(&conn, args[1:], lStore)
+					err = handleRpush(&conn, args[1:], lStore, typeMapping)
 				case "LPUSH":
-					err = handleLpush(&conn, args[1:], lStore)
+					err = handleLpush(&conn, args[1:], lStore, typeMapping)
 				case "BLPOP":
-					err = handleBlpop(&conn, args[1:], lStore)
+					err = handleBlpop(&conn, args[1:], lStore, typeMapping)
 				case "LPOP":
-					err = handleLpop(&conn, args[1:], lStore)
+					err = handleLpop(&conn, args[1:], lStore, typeMapping)
 				case "LRANGE":
-					err = handleLrange(&conn, args[1:], lStore)
+					err = handleLrange(&conn, args[1:], lStore, typeMapping)
 				case "LLEN":
-					err = handleLlen(&conn, args[1:], lStore)
+					err = handleLlen(&conn, args[1:], lStore, typeMapping)
+				case "XADD":
+					err = handleXadd(&conn, args[1:], streamStore, typeMapping)
 				case "TYPE":
-					err = handleType(&conn, args[1:], kvStore)
+					err = handleType(&conn, args[1:], typeMapping)
 				default:
 					err = sendErrorResponse(&conn, ErrUnknownCommand)
 				}

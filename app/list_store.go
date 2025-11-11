@@ -26,7 +26,7 @@ func newLStore() *LStore {
 
 func (lStore *LStore) blpop(key string, timeoutSeconds float64) []string {
 	var expiry int64 = -1
-	timer := time.NewTimer(365 * 24 * time.Hour).C
+	var timer <-chan time.Time
 	if timeoutSeconds != 0 {
 		timeoutMili := time.Duration(int(1000*timeoutSeconds)) * time.Millisecond
 		expiry = time.Now().Add(timeoutMili).UnixMilli()
@@ -44,7 +44,7 @@ func (lStore *LStore) blpop(key string, timeoutSeconds float64) []string {
 	case false:
 		_, ok := lStore.data.Load(key)
 		if ok {
-			res := lStore.lpop(key, 1)
+			res, _ := lStore.lpop(key, 1)
 			return []string{key, res[0]}
 		}
 
@@ -53,7 +53,7 @@ func (lStore *LStore) blpop(key string, timeoutSeconds float64) []string {
 
 	select {
 	case <-notifyC:
-		res := lStore.lpop(key, 1)
+		res, _ := lStore.lpop(key, 1)
 		return []string{key, res[0]}
 	case <-timer:
 		return []string{}
@@ -81,10 +81,11 @@ func (lStore *LStore) notifyBlpop(key string, n int) {
 	}
 }
 
-func (lStore *LStore) lpop(key string, n int) []string {
+func (lStore *LStore) lpop(key string, n int) ([]string, bool) {
 	lI, ok := lStore.data.Load(key)
+	keyRemoved := true
 	if !ok {
-		return make([]string, 0)
+		return make([]string, 0), keyRemoved
 	}
 
 	l, _ := lI.([]string)
@@ -94,9 +95,10 @@ func (lStore *LStore) lpop(key string, n int) []string {
 		lStore.data.Delete(key)
 	} else {
 		lStore.data.Store(key, l[n:])
+		keyRemoved = false
 	}
 
-	return l[:n]
+	return l[:n], keyRemoved
 }
 
 func (lStore *LStore) rpush(key string, elems ...string) int {
