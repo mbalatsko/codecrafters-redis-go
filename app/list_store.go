@@ -1,0 +1,169 @@
+package main
+
+import (
+	"slices"
+	"sync"
+	"time"
+)
+
+type BlpopWaiter struct {
+	C      chan bool
+	Expiry int64
+}
+
+type LStore struct {
+	data *sync.Map
+
+	blpopQ *sync.Map
+}
+
+func newLStore() *LStore {
+	return &LStore{
+		data:   new(sync.Map),
+		blpopQ: new(sync.Map),
+	}
+}
+
+func (lStore *LStore) blpop(key string, timeoutSeconds float64) []string {
+	var expiry int64 = -1
+	timer := time.NewTimer(365 * 24 * time.Hour).C
+	if timeoutSeconds != 0 {
+		timeoutMili := time.Duration(int(1000*timeoutSeconds)) * time.Millisecond
+		expiry = time.Now().Add(timeoutMili).UnixMilli()
+		timer = time.NewTimer(timeoutMili).C
+	}
+	notifyC := make(chan bool)
+
+	newEntry := BlpopWaiter{notifyC, expiry}
+	qI, ok := lStore.blpopQ.Load(key)
+	switch ok {
+	case true:
+		q := qI.([]BlpopWaiter)
+		q = append(q, newEntry)
+		lStore.blpopQ.Store(key, q)
+	case false:
+		_, ok := lStore.data.Load(key)
+		if ok {
+			res := lStore.lpop(key, 1)
+			return []string{key, res[0]}
+		}
+
+		lStore.blpopQ.Store(key, []BlpopWaiter{newEntry})
+	}
+
+	select {
+	case <-notifyC:
+		res := lStore.lpop(key, 1)
+		return []string{key, res[0]}
+	case <-timer:
+		return []string{}
+	}
+}
+
+func (lStore *LStore) notifyBlpop(key string, n int) {
+	lI, ok := lStore.blpopQ.Load(key)
+	if ok {
+		l := lI.([]BlpopWaiter)
+		i := 0
+		for n > 0 {
+			if l[i].Expiry > time.Now().UnixMilli() || l[i].Expiry == -1 {
+				l[i].C <- true
+				n--
+			}
+			i += 1
+		}
+
+		if i < len(l) {
+			lStore.blpopQ.Store(key, l[i:])
+		} else {
+			lStore.blpopQ.Delete(key)
+		}
+	}
+}
+
+func (lStore *LStore) lpop(key string, n int) []string {
+	lI, ok := lStore.data.Load(key)
+	if !ok {
+		return make([]string, 0)
+	}
+
+	l, _ := lI.([]string)
+	n = min(n, len(l))
+
+	if len(l[n:]) == 0 {
+		lStore.data.Delete(key)
+	} else {
+		lStore.data.Store(key, l[n:])
+	}
+
+	return l[:n]
+}
+
+func (lStore *LStore) rpush(key string, elems ...string) int {
+	lI, ok := lStore.data.Load(key)
+	if !ok {
+		lStore.data.Store(key, elems)
+
+		lStore.notifyBlpop(key, len(elems))
+		return len(elems)
+	}
+
+	l, _ := lI.([]string)
+	l = append(l, elems...)
+	lStore.data.Store(key, l)
+
+	return len(l)
+}
+
+func (lStore *LStore) lpush(key string, elems ...string) int {
+	slices.Reverse(elems)
+
+	lI, ok := lStore.data.Load(key)
+	if !ok {
+		lStore.data.Store(key, elems)
+
+		lStore.notifyBlpop(key, len(elems))
+		return len(elems)
+	}
+
+	l, _ := lI.([]string)
+	l = append(elems, l...)
+	lStore.data.Store(key, l)
+
+	return len(l)
+}
+
+func (lStore *LStore) lrange(key string, start int, stop int) []string {
+	lI, ok := lStore.data.Load(key)
+
+	if !ok {
+		return make([]string, 0)
+	}
+
+	l := lI.([]string)
+	if start < 0 {
+		start = max(0, start+len(l))
+	}
+
+	if stop < 0 {
+		stop = max(0, stop+len(l))
+	}
+
+	if start >= len(l) || start > stop {
+		return make([]string, 0)
+	}
+
+	stop = min(stop, len(l)-1)
+	return l[start : stop+1]
+}
+
+func (lStore *LStore) llen(key string) int {
+	lI, ok := lStore.data.Load(key)
+
+	if !ok {
+		return 0
+	}
+
+	l := lI.([]string)
+	return len(l)
+}

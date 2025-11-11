@@ -8,7 +8,6 @@ import (
 	"log"
 	"net"
 	"os"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -22,6 +21,7 @@ var (
 	ErrInvalidArg        = errors.New("invalid argument")
 
 	NullBulkString = "$-1\r\n"
+	NullArray      = "*-1\r\n"
 	OkResp         = "+OK\r\n"
 )
 
@@ -91,7 +91,7 @@ func handleEcho(conn *net.Conn, args []string) error {
 	return err
 }
 
-func handleSet(conn *net.Conn, args []string, kvStore *sync.Map, wg *sync.WaitGroup) error {
+func handleSet(conn *net.Conn, args []string, kvStore *sync.Map) error {
 	if len(args) != 2 && len(args) != 4 {
 		err := sendErrorResponse(conn, ErrInvalidArgsNumber)
 		return err
@@ -118,20 +118,18 @@ func handleSet(conn *net.Conn, args []string, kvStore *sync.Map, wg *sync.WaitGr
 			return err
 		}
 	}
-	wg.Add(1)
+
 	kvStore.Store(args[0], &Value{args[1], expiry})
-	wg.Done()
 	_, err := (*conn).Write([]byte(OkResp))
 	return err
 }
 
-func handleGet(conn *net.Conn, args []string, kvStore *sync.Map, wg *sync.WaitGroup) error {
+func handleGet(conn *net.Conn, args []string, kvStore *sync.Map) error {
 	if len(args) != 1 {
 		err := sendErrorResponse(conn, ErrInvalidArgsNumber)
 		return err
 	}
-	wg.Add(1)
-	defer wg.Done()
+
 	rawValI, found := kvStore.Load(args[0])
 
 	if found {
@@ -150,7 +148,7 @@ func handleGet(conn *net.Conn, args []string, kvStore *sync.Map, wg *sync.WaitGr
 	}
 }
 
-func handleRpush(conn *net.Conn, args []string, lStore *sync.Map, wg *sync.WaitGroup) error {
+func handleRpush(conn *net.Conn, args []string, lStore *LStore) error {
 	if len(args) < 2 {
 		err := sendErrorResponse(conn, ErrInvalidArgsNumber)
 		return err
@@ -158,93 +156,83 @@ func handleRpush(conn *net.Conn, args []string, lStore *sync.Map, wg *sync.WaitG
 	lKey := args[0]
 	lNewValues := args[1:]
 
-	wg.Add(1)
-	defer wg.Done()
-
-	lI, ok := lStore.Load(lKey)
-	if !ok {
-		lStore.Store(lKey, lNewValues)
-		_, err := (*conn).Write([]byte(toIntegerResp(len(lNewValues))))
-		return err
-	}
-
-	l, _ := lI.([]string)
-	l = append(l, lNewValues...)
-	lStore.Store(lKey, l)
-	_, err := (*conn).Write([]byte(toIntegerResp(len(l))))
+	n := lStore.rpush(lKey, lNewValues...)
+	_, err := (*conn).Write([]byte(toIntegerResp(n)))
 	return err
 }
 
-func handleLpush(conn *net.Conn, args []string, lStore *sync.Map, wg *sync.WaitGroup) error {
+func handleLpush(conn *net.Conn, args []string, lStore *LStore) error {
 	if len(args) < 2 {
 		err := sendErrorResponse(conn, ErrInvalidArgsNumber)
 		return err
 	}
 	lKey := args[0]
 	lNewValues := args[1:]
-	slices.Reverse(lNewValues)
 
-	wg.Add(1)
-	defer wg.Done()
-
-	lI, ok := lStore.Load(lKey)
-	if !ok {
-		lStore.Store(lKey, lNewValues)
-		_, err := (*conn).Write([]byte(toIntegerResp(len(lNewValues))))
-		return err
-	}
-
-	l, _ := lI.([]string)
-	l = append(lNewValues, l...)
-	lStore.Store(lKey, l)
-	_, err := (*conn).Write([]byte(toIntegerResp(len(l))))
+	n := lStore.lpush(lKey, lNewValues...)
+	_, err := (*conn).Write([]byte(toIntegerResp(n)))
 	return err
 }
 
-func handleLpop(conn *net.Conn, args []string, lStore *sync.Map, wg *sync.WaitGroup) error {
+func handleBlpop(conn *net.Conn, args []string, lStore *LStore) error {
+	if len(args) != 2 {
+		err := sendErrorResponse(conn, ErrInvalidArgsNumber)
+		return err
+	}
+	lKey := args[0]
+
+	timeout, err := strconv.ParseFloat(args[1], 64)
+	if err != nil {
+		err = sendErrorResponse(conn, ErrInvalidArg)
+		return err
+	}
+
+	log.Println(lKey, timeout)
+	res := lStore.blpop(lKey, timeout)
+
+	if len(res) == 0 {
+		_, err := (*conn).Write([]byte(NullArray))
+		return err
+	}
+
+	_, err = (*conn).Write([]byte(toArrayResp(res)))
+	return err
+}
+
+func handleLpop(conn *net.Conn, args []string, lStore *LStore) error {
 	if len(args) < 1 {
 		err := sendErrorResponse(conn, ErrInvalidArgsNumber)
 		return err
 	}
 	lKey := args[0]
 
-	wg.Add(1)
-	defer wg.Done()
-
-	lI, ok := lStore.Load(lKey)
-	if !ok {
-		_, err := (*conn).Write([]byte(NullBulkString))
-		return err
-	}
-
-	l, _ := lI.([]string)
-	from := 1
+	n := 1
 	if len(args) == 2 {
-		fromParsed, err := strconv.Atoi(args[1])
-		from = min(fromParsed, len(l))
+		nArg, err := strconv.Atoi(args[1])
+		n = nArg
 		if err != nil {
 			err = sendErrorResponse(conn, ErrInvalidArg)
 			return err
 		}
 	}
 
-	if len(l[from:]) == 0 {
-		lStore.Delete(lKey)
-	} else {
-		lStore.Store(lKey, l[from:])
-	}
+	res := lStore.lpop(lKey, n)
 
-	if len(args) == 1 {
-		_, err := (*conn).Write([]byte(toBulkStringResp(l[0])))
+	if len(res) == 0 {
+		_, err := (*conn).Write([]byte(NullBulkString))
 		return err
 	}
 
-	_, err := (*conn).Write([]byte(toArrayResp(l[:from])))
-	return err
+	if len(args) == 1 {
+		_, err := (*conn).Write([]byte(toBulkStringResp(res[0])))
+		return err
+	}
 
+	_, err := (*conn).Write([]byte(toArrayResp(res)))
+	return err
 }
 
-func handleLrange(conn *net.Conn, args []string, lStore *sync.Map, wg *sync.WaitGroup) error {
+func handleLrange(conn *net.Conn, args []string, lStore *LStore) error {
 	if len(args) != 3 {
 		err := sendErrorResponse(conn, ErrInvalidArgsNumber)
 		return err
@@ -264,34 +252,12 @@ func handleLrange(conn *net.Conn, args []string, lStore *sync.Map, wg *sync.Wait
 		return err
 	}
 
-	wg.Add(1)
-	lI, ok := lStore.Load(lKey)
-	wg.Done()
-	if !ok {
-		_, err := (*conn).Write([]byte(toArrayResp(make([]string, 0))))
-		return err
-	}
-
-	l := lI.([]string)
-	if start < 0 {
-		start = max(0, start+len(l))
-	}
-
-	if stop < 0 {
-		stop = max(0, stop+len(l))
-	}
-
-	if start >= len(l) || start > stop {
-		_, err := (*conn).Write([]byte(toArrayResp(make([]string, 0))))
-		return err
-	}
-
-	stop = min(stop, len(l)-1)
-	_, err = (*conn).Write([]byte(toArrayResp(l[start : stop+1])))
+	res := lStore.lrange(lKey, start, stop)
+	_, err = (*conn).Write([]byte(toArrayResp(res)))
 	return err
 }
 
-func handleLlen(conn *net.Conn, args []string, lStore *sync.Map, wg *sync.WaitGroup) error {
+func handleLlen(conn *net.Conn, args []string, lStore *LStore) error {
 	if len(args) != 1 {
 		err := sendErrorResponse(conn, ErrInvalidArgsNumber)
 		return err
@@ -299,25 +265,14 @@ func handleLlen(conn *net.Conn, args []string, lStore *sync.Map, wg *sync.WaitGr
 
 	lKey := args[0]
 
-	wg.Add(1)
-	lI, ok := lStore.Load(lKey)
-	wg.Done()
-	if !ok {
-		_, err := (*conn).Write([]byte(toIntegerResp(0)))
-		return err
-	}
-
-	l := lI.([]string)
-	_, err := (*conn).Write([]byte(toIntegerResp(len(l))))
+	l := lStore.llen(lKey)
+	_, err := (*conn).Write([]byte(toIntegerResp(l)))
 	return err
 }
 
 func (server *Server) ServeForever() error {
 	kvStore := new(sync.Map)
-	lStore := new(sync.Map)
-
-	var kvWg sync.WaitGroup
-	var lWg sync.WaitGroup
+	lStore := newLStore()
 
 	for {
 		conn, err := server.Listener.Accept()
@@ -352,19 +307,21 @@ func (server *Server) ServeForever() error {
 				case "ECHO":
 					err = handleEcho(&conn, args[1:])
 				case "SET":
-					err = handleSet(&conn, args[1:], kvStore, &kvWg)
+					err = handleSet(&conn, args[1:], kvStore)
 				case "GET":
-					err = handleGet(&conn, args[1:], kvStore, &kvWg)
+					err = handleGet(&conn, args[1:], kvStore)
 				case "RPUSH":
-					err = handleRpush(&conn, args[1:], lStore, &lWg)
+					err = handleRpush(&conn, args[1:], lStore)
 				case "LPUSH":
-					err = handleLpush(&conn, args[1:], lStore, &lWg)
+					err = handleLpush(&conn, args[1:], lStore)
+				case "BLPOP":
+					err = handleBlpop(&conn, args[1:], lStore)
 				case "LPOP":
-					err = handleLpop(&conn, args[1:], lStore, &lWg)
+					err = handleLpop(&conn, args[1:], lStore)
 				case "LRANGE":
-					err = handleLrange(&conn, args[1:], lStore, &lWg)
+					err = handleLrange(&conn, args[1:], lStore)
 				case "LLEN":
-					err = handleLlen(&conn, args[1:], lStore, &lWg)
+					err = handleLlen(&conn, args[1:], lStore)
 				default:
 					err = sendErrorResponse(&conn, ErrUnknownCommand)
 				}
