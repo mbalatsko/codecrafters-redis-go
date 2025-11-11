@@ -68,6 +68,10 @@ func toArrayResp(s []string) string {
 	return resp
 }
 
+func toSimpleString(s string) string {
+	return fmt.Sprintf("+%s\r\n", s)
+}
+
 func sendErrorResponse(conn *net.Conn, err error) error {
 	_, err = (*conn).Write([]byte(fmt.Sprintf("-%s\r\n", err.Error())))
 	return err
@@ -144,6 +148,29 @@ func handleGet(conn *net.Conn, args []string, kvStore *sync.Map) error {
 		}
 	} else {
 		_, err := (*conn).Write([]byte(NullBulkString))
+		return err
+	}
+}
+
+func handleType(conn *net.Conn, args []string, kvStore *sync.Map) error {
+	if len(args) != 1 {
+		err := sendErrorResponse(conn, ErrInvalidArgsNumber)
+		return err
+	}
+
+	rawValI, found := kvStore.Load(args[0])
+
+	if found {
+		rawVal := rawValI.(*Value)
+		if rawVal.expiry > time.Now().UnixMilli() || rawVal.expiry == -1 {
+			_, err := (*conn).Write([]byte(toSimpleString("string")))
+			return err
+		} else {
+			_, err := (*conn).Write([]byte(toSimpleString("none")))
+			return err
+		}
+	} else {
+		_, err := (*conn).Write([]byte(toSimpleString("none")))
 		return err
 	}
 }
@@ -322,6 +349,8 @@ func (server *Server) ServeForever() error {
 					err = handleLrange(&conn, args[1:], lStore)
 				case "LLEN":
 					err = handleLlen(&conn, args[1:], lStore)
+				case "TYPE":
+					err = handleType(&conn, args[1:], kvStore)
 				default:
 					err = sendErrorResponse(&conn, ErrUnknownCommand)
 				}
