@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -14,8 +15,6 @@ var (
 	ErrZeroStreamId    = errors.New("ERR The ID specified in XADD must be greater than 0-0")
 	ErrInvalidStreamId = errors.New("ERR The ID specified in XADD is equal or smaller than the target stream top item")
 )
-
-const MaxInt = int(0 >> 1)
 
 type StreamElement struct {
 	idMili   int64
@@ -120,6 +119,8 @@ func handleXadd(args []string, streamStore *sync.Map, typeMapping *sync.Map) Res
 }
 
 func handleXrange(args []string, streamStore *sync.Map, typeMapping *sync.Map) Resp3 {
+	var err error
+
 	if len(args) != 3 {
 		return Resp3SimpleError{ErrInvalidArgsNumber}
 	}
@@ -135,39 +136,48 @@ func handleXrange(args []string, streamStore *sync.Map, typeMapping *sync.Map) R
 		return NullArrayResp
 	}
 
-	fromIdParts := strings.Split(args[1], "-")
-	if len(fromIdParts) > 2 {
-		return Resp3SimpleError{ErrInvalidArg}
-	}
-
-	fromIdMili, err := strconv.ParseInt(fromIdParts[0], 10, 64)
-	if err != nil {
-		return Resp3SimpleError{ErrInvalidArg}
-	}
-
+	fromIdMili := int64(0)
 	fromIdSeqNum := 0
-	if len(fromIdParts) == 2 {
-		fromIdSeqNum, err = strconv.Atoi(fromIdParts[1])
+
+	if args[1] != "-" {
+		fromIdParts := strings.Split(args[1], "-")
+		if len(fromIdParts) > 2 {
+			return Resp3SimpleError{ErrInvalidArg}
+		}
+
+		fromIdMili, err = strconv.ParseInt(fromIdParts[0], 10, 64)
 		if err != nil {
 			return Resp3SimpleError{ErrInvalidArg}
 		}
+
+		if len(fromIdParts) == 2 {
+			fromIdSeqNum, err = strconv.Atoi(fromIdParts[1])
+			if err != nil {
+				return Resp3SimpleError{ErrInvalidArg}
+			}
+		}
 	}
 
-	toIdParts := strings.Split(args[2], "-")
-	if len(toIdParts) > 2 {
-		return Resp3SimpleError{ErrInvalidArg}
-	}
+	toIdMili := int64(math.MaxInt64)
+	toIdSeqNum := math.MaxInt
 
-	toIdMili, err := strconv.ParseInt(toIdParts[0], 10, 64)
-	if err != nil {
-		return Resp3SimpleError{ErrInvalidArg}
-	}
+	if args[2] != "+" {
+		toIdParts := strings.Split(args[2], "-")
+		if len(toIdParts) > 2 {
+			return Resp3SimpleError{ErrInvalidArg}
+		}
 
-	toIdSeqNum := MaxInt
-	if len(fromIdParts) == 2 {
-		toIdSeqNum, err = strconv.Atoi(toIdParts[1])
+		toIdMili, err = strconv.ParseInt(toIdParts[0], 10, 64)
+
 		if err != nil {
 			return Resp3SimpleError{ErrInvalidArg}
+		}
+
+		if len(toIdParts) == 2 {
+			toIdSeqNum, err = strconv.Atoi(toIdParts[1])
+			if err != nil {
+				return Resp3SimpleError{ErrInvalidArg}
+			}
 		}
 	}
 
