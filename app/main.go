@@ -363,31 +363,73 @@ func handleLlen(conn *net.Conn, args []string, lStore *LStore, typeMapping *sync
 	return err
 }
 
-func parseStreamID(idS string) (int, int, error) {
+func parseOrGenerateStreamID(idS string, stream []StreamElement) (int64, int, error) {
+	generateMili := false
+	generateSeqNum := false
+
+	if len(idS) == 1 && idS == "*" {
+		generateMili = true
+		generateSeqNum = true
+	} else if len(idS) >= 3 && idS[len(idS)-2:] == "-*" {
+		generateSeqNum = true
+	}
+
+	if generateMili && generateSeqNum {
+		return time.Now().UnixMilli(), 0, nil
+	}
+
 	idParts := strings.Split(idS, "-")
 	if len(idParts) != 2 {
 		return 0, 0, ErrInvalidStreamId
 	}
 
-	millisecondsTime, err := strconv.Atoi(idParts[0])
+	millisecondsTime, err := strconv.ParseInt(idParts[0], 10, 64)
 	if err != nil {
 		return 0, 0, ErrInvalidStreamId
 	}
 
-	sequenceNumber, err := strconv.Atoi(idParts[1])
-	if err != nil {
-		return 0, 0, ErrInvalidStreamId
+	var lastEntryMili int64 = -1
+	lastEntrySeqNum := -1
+
+	if len(stream) > 0 {
+		lastEntryMili = stream[len(stream)-1].idMili
+		lastEntrySeqNum = stream[len(stream)-1].idSeqNum
 	}
 
-	if millisecondsTime == 0 && sequenceNumber == 0 {
-		return 0, 0, ErrZeroStreamId
-	}
+	if generateSeqNum {
+		if millisecondsTime < lastEntryMili {
+			return 0, 0, ErrInvalidStreamId
+		}
 
-	return millisecondsTime, sequenceNumber, nil
+		if millisecondsTime == lastEntryMili {
+			return millisecondsTime, lastEntrySeqNum + 1, nil
+		}
+
+		if millisecondsTime == 0 {
+			return millisecondsTime, 1, nil
+		}
+
+		return millisecondsTime, 0, nil
+	} else {
+		sequenceNumber, err := strconv.Atoi(idParts[1])
+		if err != nil {
+			return 0, 0, ErrInvalidStreamId
+		}
+
+		if millisecondsTime == 0 && sequenceNumber == 0 {
+			return 0, 0, ErrZeroStreamId
+		}
+
+		if millisecondsTime < lastEntryMili || (sequenceNumber <= lastEntrySeqNum && millisecondsTime == lastEntryMili) {
+			return 0, 0, ErrInvalidStreamId
+		}
+
+		return millisecondsTime, sequenceNumber, nil
+	}
 }
 
 type StreamElement struct {
-	idMili   int
+	idMili   int64
 	idSeqNum int
 	entry    map[string]string
 }
@@ -397,16 +439,24 @@ func handleXadd(conn *net.Conn, args []string, streamStore *sync.Map, typeMappin
 		err := sendErrorResponse(conn, ErrInvalidArgsNumber)
 		return err
 	}
+
 	key := args[0]
 	if !isTypeAllowedForKey(TypeStream, key, typeMapping) {
 		err := sendErrorResponse(conn, ErrInvalidType)
 		return err
 	}
 
+	stream := []StreamElement{}
+	if streamI, ok := streamStore.Load(key); ok {
+		stream = streamI.([]StreamElement)
+	}
+
 	entry := make(map[string]string)
 
 	idS := args[1]
-	idMili, idSeqNum, err := parseStreamID(idS)
+
+	idMili, idSeqNum, err := parseOrGenerateStreamID(idS, stream)
+
 	if err != nil {
 		err := sendErrorResponse(conn, err)
 		return err
@@ -417,25 +467,11 @@ func handleXadd(conn *net.Conn, args []string, streamStore *sync.Map, typeMappin
 		entry[entry_parts[i]] = entry_parts[i+1]
 	}
 
-	lI, ok := streamStore.Load(key)
-	if ok {
-		l := lI.([]StreamElement)
-
-		lastEntry := l[len(l)-1]
-
-		if lastEntry.idMili > idMili || (lastEntry.idMili <= idMili && lastEntry.idSeqNum >= idSeqNum) {
-			err := sendErrorResponse(conn, ErrInvalidStreamId)
-			return err
-		}
-
-		l = append(l, StreamElement{idMili, idSeqNum, entry})
-		streamStore.Store(key, l)
-	} else {
-		streamStore.Store(key, []StreamElement{StreamElement{idMili, idSeqNum, entry}})
-	}
+	stream = append(stream, StreamElement{idMili, idSeqNum, entry})
+	streamStore.Store(key, stream)
 
 	storeKeyType(key, TypeStream, typeMapping)
-	_, err = (*conn).Write([]byte(toBulkStringResp(idS)))
+	_, err = (*conn).Write([]byte(toBulkStringResp(fmt.Sprintf("%d-%d", idMili, idSeqNum))))
 	return err
 }
 
