@@ -95,7 +95,7 @@ func (server *Server) ServeForever() error {
 
 	kvStore := new(sync.Map)
 	lStore := newLStore()
-	streamStore := new(sync.Map)
+	streamStore := newStreamStore()
 
 	for {
 		conn, err := server.Listener.Accept()
@@ -154,7 +154,9 @@ func (server *Server) ServeForever() error {
 					if len(args) >= 2 {
 						switch strings.ToUpper(args[1]) {
 						case "STREAMS":
-							resp = handleXreadStreams(args[2:], streamStore, typeMapping)
+							resp = handleXread(args[2:], streamStore, typeMapping)
+						case "BLOCK":
+							resp = handleXreadBlock(args[2:], streamStore, typeMapping)
 						default:
 							resp = Resp3SimpleError{ErrUnknownCommand}
 						}
