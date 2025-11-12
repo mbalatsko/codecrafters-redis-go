@@ -150,6 +150,17 @@ func (server *Server) ServeForever() error {
 					resp = handleXadd(args[1:], streamStore, typeMapping)
 				case "XRANGE":
 					resp = handleXrange(args[1:], streamStore, typeMapping)
+				case "XREAD":
+					if len(args) >= 2 {
+						switch strings.ToUpper(args[1]) {
+						case "STREAMS":
+							resp = handleXreadStreams(args[2:], streamStore, typeMapping)
+						default:
+							resp = Resp3SimpleError{ErrUnknownCommand}
+						}
+					} else {
+						resp = Resp3SimpleError{ErrInvalidArgsNumber}
+					}
 				case "TYPE":
 					resp = handleType(args[1:], typeMapping)
 				default:

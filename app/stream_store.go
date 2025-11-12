@@ -22,6 +22,24 @@ type StreamElement struct {
 	entry    []string
 }
 
+func parseStreamId(idS string) (int64, int, error) {
+	idParts := strings.Split(idS, "-")
+	if len(idParts) != 2 {
+		return 0, 0, ErrInvalidStreamId
+	}
+
+	millisecondsTime, err := strconv.ParseInt(idParts[0], 10, 64)
+	if err != nil {
+		return 0, 0, ErrInvalidStreamId
+	}
+
+	sequenceNumber, err := strconv.Atoi(idParts[1])
+	if err != nil {
+		return 0, 0, ErrInvalidStreamId
+	}
+	return millisecondsTime, sequenceNumber, nil
+}
+
 func parseOrGenerateStreamID(idS string, stream []StreamElement) (int64, int, error) {
 	generateMili := false
 	generateSeqNum := false
@@ -118,6 +136,17 @@ func handleXadd(args []string, streamStore *sync.Map, typeMapping *sync.Map) Res
 	return Resp3BulkString(fmt.Sprintf("%d-%d", idMili, idSeqNum))
 }
 
+func findInStream(idMili int64, idSeqNum int, stream []StreamElement) int {
+	i, _ := slices.BinarySearchFunc(stream, idMili, func(s StreamElement, idMiliP int64) int {
+		return int(s.idMili) - int(idMiliP)
+	})
+
+	for ; i < len(stream) && (stream[i].idMili == idMili && stream[i].idSeqNum < idSeqNum); i++ {
+	}
+
+	return i
+}
+
 func handleXrange(args []string, streamStore *sync.Map, typeMapping *sync.Map) Resp3 {
 	var err error
 
@@ -182,12 +211,8 @@ func handleXrange(args []string, streamStore *sync.Map, typeMapping *sync.Map) R
 	}
 
 	stream := streamI.([]StreamElement)
-	i, _ := slices.BinarySearchFunc(stream, fromIdMili, func(s StreamElement, idMili int64) int {
-		return int(s.idMili) - int(idMili)
-	})
 
-	for ; i < len(stream) && (stream[i].idMili == fromIdMili && stream[i].idSeqNum < fromIdSeqNum); i++ {
-	}
+	i := findInStream(fromIdMili, fromIdSeqNum, stream)
 
 	filtered := Resp3Array{}
 
@@ -206,4 +231,55 @@ func handleXrange(args []string, streamStore *sync.Map, typeMapping *sync.Map) R
 	}
 
 	return filtered
+}
+
+func handleXreadStreams(args []string, streamStore *sync.Map, typeMapping *sync.Map) Resp3 {
+	if len(args) < 2 || len(args)%2 != 0 {
+		return Resp3SimpleError{ErrInvalidArgsNumber}
+	}
+
+	keys := args[:len(args)/2]
+	streamIds := args[len(args)/2:]
+
+	resp := make(Resp3Array, len(keys))
+	for i, key := range keys {
+		if !isTypeAllowedForKey(TypeStream, key, typeMapping) {
+			return Resp3SimpleError{ErrInvalidType}
+		}
+
+		idS := streamIds[i]
+		idMili, idSeqNum, err := parseStreamId(idS)
+		if err != nil {
+			return Resp3SimpleError{ErrInvalidArg}
+		}
+
+		streamI, ok := streamStore.Load(key)
+		if !ok {
+			return NullArrayResp
+		}
+
+		stream := streamI.([]StreamElement)
+
+		i := findInStream(idMili, idSeqNum, stream)
+		if i < len(stream) && stream[i].idMili == idMili && stream[i].idSeqNum == idSeqNum {
+			i++
+		}
+
+		filtered := make(Resp3Array, len(stream)-i)
+		for j := i; j < len(stream); j++ {
+			filtered[i] = Resp3Array(
+				Resp3Array{
+					Resp3BulkString(fmt.Sprintf("%d-%d", stream[i].idMili, stream[i].idSeqNum)),
+					mapStringsSliceToResp3(stream[i].entry),
+				},
+			)
+		}
+
+		resp[i] = Resp3Array{
+			Resp3BulkString(key),
+			filtered,
+		}
+	}
+
+	return resp
 }
