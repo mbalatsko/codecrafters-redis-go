@@ -260,17 +260,17 @@ func handleXreadStreams(args []string, streamStore *sync.Map, typeMapping *sync.
 
 		stream := streamI.([]StreamElement)
 
-		i := findInStream(idMili, idSeqNum, stream)
-		if i < len(stream) && stream[i].idMili == idMili && stream[i].idSeqNum == idSeqNum {
-			i++
+		startI := findInStream(idMili, idSeqNum, stream)
+		if startI < len(stream) && stream[startI].idMili == idMili && stream[startI].idSeqNum == idSeqNum {
+			startI++
 		}
 
-		filtered := make(Resp3Array, len(stream)-i)
-		for j := i; j < len(stream); j++ {
-			filtered[i] = Resp3Array(
+		filtered := make(Resp3Array, len(stream)-startI)
+		for j := startI; j < len(stream); j++ {
+			filtered[j-startI] = Resp3Array(
 				Resp3Array{
-					Resp3BulkString(fmt.Sprintf("%d-%d", stream[i].idMili, stream[i].idSeqNum)),
-					mapStringsSliceToResp3(stream[i].entry),
+					Resp3BulkString(fmt.Sprintf("%d-%d", stream[j].idMili, stream[j].idSeqNum)),
+					mapStringsSliceToResp3(stream[j].entry),
 				},
 			)
 		}
