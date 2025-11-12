@@ -20,6 +20,7 @@ var (
 
 	TypeNone   = "none"
 	TypeString = "string"
+	TypeInt    = "int"
 	TypeArray  = "array"
 	TypeStream = "stream"
 )
@@ -52,7 +53,7 @@ func isTypeAllowedForKey(t string, k string, typeMapping *sync.Map) bool {
 		return true
 	}
 	actual := actualI.(string)
-	return t == actual
+	return t == actual || (t == TypeString && actual == TypeInt)
 }
 
 func storeKeyType(k string, t string, typeMapping *sync.Map) {
@@ -134,6 +135,8 @@ func (server *Server) ServeForever() error {
 					resp = handleSet(args[1:], kvStore, typeMapping)
 				case "GET":
 					resp = handleGet(args[1:], kvStore, typeMapping)
+				case "INCR":
+					resp = handleIncr(args[1:], kvStore, typeMapping)
 				case "RPUSH":
 					resp = handleRpush(args[1:], lStore, typeMapping)
 				case "LPUSH":

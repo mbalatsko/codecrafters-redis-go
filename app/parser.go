@@ -13,6 +13,7 @@ var (
 	ErrBadDelimiter   = errors.New("bad line delimeter, must be CRLF")
 	ErrBadArray       = errors.New("malformed array")
 	ErrBadString      = errors.New("malformed bulk string")
+	ErrInternalError  = errors.New("internal server error")
 )
 
 func readCRLFLine(r *bufio.Reader) ([]byte, error) {
