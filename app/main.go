@@ -216,7 +216,7 @@ func (server *Server) ServeForever() error {
 					} else {
 						respArr := Resp3Array{}
 						for _, c := range transaction {
-							resp = append(respArr, c.Execute())
+							respArr = append(respArr, c.Execute())
 						}
 						resp = respArr
 						transaction = nil
