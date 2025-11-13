@@ -127,15 +127,6 @@ func (c InfoCommand) Execute() Resp3 {
 
 	var sb strings.Builder
 	sb.WriteString(fmt.Sprintf("role:%s\n", c.role))
-	sb.WriteString("connected_slaves:0\n")
-	sb.WriteString("master_replid:8371b4fb1155b71f4a04d3e1bc3e18c4a990aeeb\n")
-	sb.WriteString("master_repl_offset:0\n")
-	sb.WriteString("second_repl_offset:-1\n")
-	sb.WriteString("repl_backlog_active:0\n")
-	sb.WriteString("repl_backlog_size:1048576\n")
-	sb.WriteString("repl_backlog_first_byte_offset:0\n")
-	sb.WriteString("repl_backlog_histlen:\n")
-
 
 	return Resp3BulkString(sb.String())
 }
@@ -278,11 +269,17 @@ func (server *Server) ServeForever() error {
 
 func main() {
 	portPtr := flag.Int("port", 6379, "server port number")
+	var replicaOf string
+    flag.StringVar(&replicaOf, "replicaof", "", "address of master node")
 	flag.Parse()
 
 	addr := fmt.Sprintf("0.0.0.0:%d", *portPtr)
 
-	server := newServer(addr, RoleMaster)
+	role := RoleMaster
+	if replicaOf != "" {
+		role = RoleSlave
+	}
+	server := newServer(addr, role)
 
 	err := server.Start()
 	if err != nil {
