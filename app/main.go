@@ -3,6 +3,8 @@ package main
 import (
 	"bufio"
 	"errors"
+	"flag"
+	"fmt"
 	"io"
 	"log"
 	"net"
@@ -243,7 +245,10 @@ func (server *Server) ServeForever() error {
 }
 
 func main() {
-	addr := "0.0.0.0:6379"
+	portPtr := flag.Int("port", 6379, "server port number")
+	flag.Parse()
+	
+	addr := fmt.Sprintf("0.0.0.0:%d", *portPtr)
 
 	server := newServer(addr)
 
