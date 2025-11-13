@@ -127,6 +127,8 @@ func (c InfoCommand) Execute() Resp3 {
 
 	var sb strings.Builder
 	sb.WriteString(fmt.Sprintf("role:%s\n", c.role))
+	sb.WriteString("master_replid:8371b4fb1155b71f4a04d3e1bc3e18c4a990aeeb")
+    sb.WriteString("master_repl_offset:0")
 
 	return Resp3BulkString(sb.String())
 }
