@@ -29,16 +29,21 @@ var (
 	TypeInt    = "int"
 	TypeArray  = "array"
 	TypeStream = "stream"
+
+	RoleMaster = "master"
+	RoleSlave  = "slave"
 )
 
 type Server struct {
 	Addr     string
+	Role     string
 	Listener net.Listener
 }
 
-func newServer(addr string) *Server {
+func newServer(addr string, role string) *Server {
 	return &Server{
 		Addr: addr,
+		Role: role,
 	}
 }
 
@@ -108,6 +113,31 @@ func (c TypeCommand) Execute() Resp3 {
 		return Resp3SimpleString(TypeNone)
 	}
 	return Resp3SimpleString(tI.(string))
+}
+
+type InfoCommand struct {
+	args []string
+	role string
+}
+
+func (c InfoCommand) Execute() Resp3 {
+	if len(c.args) != 1 && c.args[0] != "replication" {
+		return Resp3SimpleError{ErrInvalidArg}
+	}
+
+	var sb strings.Builder
+	sb.WriteString(fmt.Sprintf("role:%s\n", c.role))
+	sb.WriteString("connected_slaves:0\n")
+	sb.WriteString("master_replid:8371b4fb1155b71f4a04d3e1bc3e18c4a990aeeb\n")
+	sb.WriteString("master_repl_offset:0\n")
+	sb.WriteString("second_repl_offset:-1\n")
+	sb.WriteString("repl_backlog_active:0\n")
+	sb.WriteString("repl_backlog_size:1048576\n")
+	sb.WriteString("repl_backlog_first_byte_offset:0\n")
+	sb.WriteString("repl_backlog_histlen:\n")
+
+
+	return Resp3BulkString(sb.String())
 }
 
 func (server *Server) ServeForever() error {
@@ -230,6 +260,8 @@ func (server *Server) ServeForever() error {
 						transaction = nil
 						resp = OkResp
 					}
+				case "INFO":
+					resp = queueOrExecute(InfoCommand{args[1:], server.Role})
 				default:
 					resp = Resp3SimpleError{ErrUnknownCommand}
 				}
@@ -247,10 +279,10 @@ func (server *Server) ServeForever() error {
 func main() {
 	portPtr := flag.Int("port", 6379, "server port number")
 	flag.Parse()
-	
+
 	addr := fmt.Sprintf("0.0.0.0:%d", *portPtr)
 
-	server := newServer(addr)
+	server := newServer(addr, RoleMaster)
 
 	err := server.Start()
 	if err != nil {
