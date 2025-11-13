@@ -19,8 +19,8 @@ var (
 	ErrInvalidType                 = errors.New("invalid type")
 	ErrNestedTransactionNotAllowed = errors.New("ERR MULTI calls can not be nested")
 	ErrBlockingOperationNotAllowed = errors.New("ERR blocking operations are not allowed in TX")
-	ErrExecNoMulti                 = errors.New("EXEC without MULTI")
-	ErrDiscardNoMulti              = errors.New("DISCARD without MULTI")
+	ErrExecNoMulti                 = errors.New("ERR EXEC without MULTI")
+	ErrDiscardNoMulti              = errors.New("ERR DISCARD without MULTI")
 
 	TypeNone   = "none"
 	TypeString = "string"
