@@ -38,6 +38,7 @@ type Server struct {
 	Addr     string
 	Role     string
 	Listener net.Listener
+	MasterConnection *net.Conn
 }
 
 func newServer(addr string, role string) *Server {
@@ -55,6 +56,21 @@ func (server *Server) Start() error {
 	}
 	server.Listener = l
 	log.Printf("Started TCP server on %s\n", l.Addr().String())
+	return nil
+}
+
+func (server *Server) ConnectToMaster(addr string) error {
+	conn, err := net.Dial("tcp", addr)
+	if err != nil {
+		return err
+	}
+	server.MasterConnection = &conn
+
+	_, err = conn.Write([]byte(Resp3Array{Resp3BulkString("PING")}.Resp3String()))
+	if err != nil {
+		log.Println("Error writing to connection: ", err.Error())
+		return err
+	}
 	return nil
 }
 
@@ -282,6 +298,14 @@ func main() {
 		role = RoleSlave
 	}
 	server := newServer(addr, role)
+
+	if role == RoleSlave {
+		err := server.ConnectToMaster(strings.ReplaceAll(replicaOf, " ", ":"))
+		if err != nil {
+			log.Println("Failed to connect to master")
+			os.Exit(1)
+		}
+	}
 
 	err := server.Start()
 	if err != nil {
