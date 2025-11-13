@@ -6,6 +6,7 @@ var (
 	NullBulkStringResp = Resp3NullBulkString{}
 	NullArrayResp      = Resp3NullArray{}
 	OkResp             = Resp3SimpleString("OK")
+	QueuedResp         = Resp3SimpleString("QUEUED")
 )
 
 type Resp3 interface {

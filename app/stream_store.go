@@ -181,22 +181,28 @@ func notifyXreadBlock(streamStore *StreamStore, key string, id StreamElementId) 
 	}
 }
 
-func handleXadd(args []string, streamStore *StreamStore, typeMapping *sync.Map) Resp3 {
-	if len(args) < 4 || len(args)%2 != 0 {
+type XAddCommand struct {
+	args        []string
+	streamStore *StreamStore
+	typeMapping *sync.Map
+}
+
+func (c XAddCommand) Execute() Resp3 {
+	if len(c.args) < 4 || len(c.args)%2 != 0 {
 		return Resp3SimpleError{ErrInvalidArgsNumber}
 	}
 
-	key := args[0]
-	if !isTypeAllowedForKey(TypeStream, key, typeMapping) {
+	key := c.args[0]
+	if !isTypeAllowedForKey(TypeStream, key, c.typeMapping) {
 		return Resp3SimpleError{ErrInvalidType}
 	}
 
 	stream := []StreamElement{}
-	if streamI, ok := streamStore.data.Load(key); ok {
+	if streamI, ok := c.streamStore.data.Load(key); ok {
 		stream = streamI.([]StreamElement)
 	}
 
-	idS := args[1]
+	idS := c.args[1]
 
 	id, err := parseOrGenerateStreamId(idS, stream)
 
@@ -204,13 +210,13 @@ func handleXadd(args []string, streamStore *StreamStore, typeMapping *sync.Map) 
 		return Resp3SimpleError{err}
 	}
 
-	entry := args[2:]
+	entry := c.args[2:]
 	stream = append(stream, StreamElement{id, entry})
-	streamStore.data.Store(key, stream)
+	c.streamStore.data.Store(key, stream)
 
-	notifyXreadBlock(streamStore, key, id)
+	notifyXreadBlock(c.streamStore, key, id)
 
-	storeKeyType(key, TypeStream, typeMapping)
+	storeKeyType(key, TypeStream, c.typeMapping)
 	return Resp3BulkString(id.String())
 }
 
@@ -228,20 +234,26 @@ func findInStream(id StreamElementId, stream []StreamElement) (int, bool) {
 	})
 }
 
-func handleXrange(args []string, streamStore *StreamStore, typeMapping *sync.Map) Resp3 {
+type XRangeCommand struct {
+	args        []string
+	streamStore *StreamStore
+	typeMapping *sync.Map
+}
+
+func (c XRangeCommand) Execute() Resp3 {
 	var err error
 
-	if len(args) != 3 {
+	if len(c.args) != 3 {
 		return Resp3SimpleError{ErrInvalidArgsNumber}
 	}
 
-	key := args[0]
+	key := c.args[0]
 
-	if !isTypeAllowedForKey(TypeStream, key, typeMapping) {
+	if !isTypeAllowedForKey(TypeStream, key, c.typeMapping) {
 		return Resp3SimpleError{ErrInvalidType}
 	}
 
-	streamI, ok := streamStore.data.Load(key)
+	streamI, ok := c.streamStore.data.Load(key)
 	if !ok {
 		return NullArrayResp
 	}
@@ -249,8 +261,8 @@ func handleXrange(args []string, streamStore *StreamStore, typeMapping *sync.Map
 	fromIdMili := int64(0)
 	fromIdSeqNum := 0
 
-	if args[1] != "-" {
-		fromIdParts := strings.Split(args[1], "-")
+	if c.args[1] != "-" {
+		fromIdParts := strings.Split(c.args[1], "-")
 		if len(fromIdParts) > 2 {
 			return Resp3SimpleError{ErrInvalidArg}
 		}
@@ -272,8 +284,8 @@ func handleXrange(args []string, streamStore *StreamStore, typeMapping *sync.Map
 	toIdMili := int64(math.MaxInt64)
 	toIdSeqNum := math.MaxInt
 
-	if args[2] != "+" {
-		toIdParts := strings.Split(args[2], "-")
+	if c.args[2] != "+" {
+		toIdParts := strings.Split(c.args[2], "-")
 		if len(toIdParts) > 2 {
 			return Resp3SimpleError{ErrInvalidArg}
 		}
@@ -321,17 +333,23 @@ func readFromStreamStore(key string, id StreamElementId, streamStore *StreamStor
 	return stream[startI:]
 }
 
-func handleXread(args []string, streamStore *StreamStore, typeMapping *sync.Map) Resp3 {
-	if len(args) < 2 || len(args)%2 != 0 {
+type XReadCommand struct {
+	args        []string
+	streamStore *StreamStore
+	typeMapping *sync.Map
+}
+
+func (c XReadCommand) Execute() Resp3 {
+	if len(c.args) < 2 || len(c.args)%2 != 0 {
 		return Resp3SimpleError{ErrInvalidArgsNumber}
 	}
 
-	keys := args[:len(args)/2]
-	streamIds := args[len(args)/2:]
+	keys := c.args[:len(c.args)/2]
+	streamIds := c.args[len(c.args)/2:]
 
 	resp := make(Resp3Array, len(keys))
 	for i, key := range keys {
-		if !isTypeAllowedForKey(TypeStream, key, typeMapping) {
+		if !isTypeAllowedForKey(TypeStream, key, c.typeMapping) {
 			return Resp3SimpleError{ErrInvalidType}
 		}
 
@@ -341,7 +359,7 @@ func handleXread(args []string, streamStore *StreamStore, typeMapping *sync.Map)
 			return Resp3SimpleError{ErrInvalidArg}
 		}
 
-		filteredStream := readFromStreamStore(key, id, streamStore)
+		filteredStream := readFromStreamStore(key, id, c.streamStore)
 		if filteredStream == nil {
 			return NullArrayResp
 		}
@@ -360,26 +378,32 @@ func handleXread(args []string, streamStore *StreamStore, typeMapping *sync.Map)
 	return resp
 }
 
-func handleXreadBlock(args []string, streamStore *StreamStore, typeMapping *sync.Map) Resp3 {
-	if len(args) != 4 {
+type XReadBlockCommand struct {
+	args        []string
+	streamStore *StreamStore
+	typeMapping *sync.Map
+}
+
+func (c XReadBlockCommand) Execute() Resp3 {
+	if len(c.args) != 4 {
 		return Resp3SimpleError{ErrInvalidArgsNumber}
 	}
 
-	if strings.ToUpper(args[1]) != "STREAMS" {
+	if strings.ToUpper(c.args[1]) != "STREAMS" {
 		return Resp3SimpleError{ErrInvalidArg}
 	}
 
-	timeoutMili, err := strconv.Atoi(args[0])
+	timeoutMili, err := strconv.Atoi(c.args[0])
 	if err != nil {
 		return Resp3SimpleError{ErrInvalidArg}
 	}
 
-	key := args[2]
-	idS := args[3]
+	key := c.args[2]
+	idS := c.args[3]
 
 	var id StreamElementId
 	if idS == "$" {
-		streamI, ok := streamStore.data.Load(key)
+		streamI, ok := c.streamStore.data.Load(key)
 		if ok {
 			stream := streamI.([]StreamElement)
 			id = stream[len(stream)-1].Id
@@ -390,7 +414,7 @@ func handleXreadBlock(args []string, streamStore *StreamStore, typeMapping *sync
 			return Resp3SimpleError{ErrInvalidArg}
 		}
 
-		filteredStream := readFromStreamStore(key, id, streamStore)
+		filteredStream := readFromStreamStore(key, id, c.streamStore)
 		if len(filteredStream) != 0 {
 			filteredResp3Arr := make(Resp3Array, len(filteredStream))
 			for j, v := range filteredStream {
@@ -415,19 +439,19 @@ func handleXreadBlock(args []string, streamStore *StreamStore, typeMapping *sync
 	notifyC := make(chan bool)
 
 	w := XreadWaiter{notifyC, id, expiry}
-	qI, ok := streamStore.xreadQ.Load(key)
+	qI, ok := c.streamStore.xreadQ.Load(key)
 	switch ok {
 	case true:
 		q := qI.([]XreadWaiter)
 		q = append(q, w)
-		streamStore.xreadQ.Store(key, q)
+		c.streamStore.xreadQ.Store(key, q)
 	case false:
-		streamStore.xreadQ.Store(key, []XreadWaiter{w})
+		c.streamStore.xreadQ.Store(key, []XreadWaiter{w})
 	}
 
 	select {
 	case <-notifyC:
-		filteredStream := readFromStreamStore(key, id, streamStore)
+		filteredStream := readFromStreamStore(key, id, c.streamStore)
 		if len(filteredStream) != 0 {
 			filteredResp3Arr := make(Resp3Array, len(filteredStream))
 			for j, v := range filteredStream {

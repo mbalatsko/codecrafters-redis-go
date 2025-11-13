@@ -18,27 +18,33 @@ type StringValue struct {
 	expiry int64
 }
 
-func handleSet(args []string, kvStore *sync.Map, typeMapping *sync.Map) Resp3 {
-	if len(args) != 2 && len(args) != 4 {
+type SetCommand struct {
+	args        []string
+	kvStore     *sync.Map
+	typeMapping *sync.Map
+}
+
+func (c SetCommand) Execute() Resp3 {
+	if len(c.args) != 2 && len(c.args) != 4 {
 		return Resp3SimpleError{ErrInvalidArgsNumber}
 	}
 
-	key := args[0]
-	if !isTypeAllowedForKey(TypeString, key, typeMapping) {
+	key := c.args[0]
+	if !isTypeAllowedForKey(TypeString, key, c.typeMapping) {
 		return Resp3SimpleError{ErrInvalidType}
 	}
 
 	var expiry int64 = -1
-	if len(args) == 4 {
-		switch strings.ToUpper(args[2]) {
+	if len(c.args) == 4 {
+		switch strings.ToUpper(c.args[2]) {
 		case "EX":
-			sec, err := strconv.Atoi(args[3])
+			sec, err := strconv.Atoi(c.args[3])
 			if err != nil {
 				return Resp3SimpleError{ErrInvalidArg}
 			}
 			expiry = time.Now().Add(time.Duration(sec) * time.Second).UnixMilli()
 		case "PX":
-			mili, err := strconv.Atoi(args[3])
+			mili, err := strconv.Atoi(c.args[3])
 			if err != nil {
 				return Resp3SimpleError{ErrInvalidArg}
 			}
@@ -48,22 +54,28 @@ func handleSet(args []string, kvStore *sync.Map, typeMapping *sync.Map) Resp3 {
 		}
 	}
 
-	kvStore.Store(key, &StringValue{args[1], expiry})
-	storeKeyType(key, TypeString, typeMapping)
+	c.kvStore.Store(key, &StringValue{c.args[1], expiry})
+	storeKeyType(key, TypeString, c.typeMapping)
 	return OkResp
 }
 
-func handleGet(args []string, kvStore *sync.Map, typeMapping *sync.Map) Resp3 {
-	if len(args) != 1 {
+type GetCommand struct {
+	args        []string
+	kvStore     *sync.Map
+	typeMapping *sync.Map
+}
+
+func (c GetCommand) Execute() Resp3 {
+	if len(c.args) != 1 {
 		return Resp3SimpleError{ErrInvalidArgsNumber}
 	}
 
-	key := args[0]
-	if !isTypeAllowedForKey(TypeString, key, typeMapping) {
+	key := c.args[0]
+	if !isTypeAllowedForKey(TypeString, key, c.typeMapping) {
 		return Resp3SimpleError{ErrInvalidType}
 	}
 
-	rawValI, found := kvStore.Load(key)
+	rawValI, found := c.kvStore.Load(key)
 
 	if !found {
 		return NullBulkStringResp
@@ -74,8 +86,8 @@ func handleGet(args []string, kvStore *sync.Map, typeMapping *sync.Map) Resp3 {
 		if rawVal.expiry > time.Now().UnixMilli() || rawVal.expiry == -1 {
 			return Resp3BulkString(rawVal.val)
 		} else {
-			kvStore.Delete(key)
-			deleteKeyType(key, typeMapping)
+			c.kvStore.Delete(key)
+			deleteKeyType(key, c.typeMapping)
 			return NullBulkStringResp
 		}
 	case int:
@@ -84,33 +96,39 @@ func handleGet(args []string, kvStore *sync.Map, typeMapping *sync.Map) Resp3 {
 	return Resp3SimpleError{ErrInternalError}
 }
 
-func handleIncr(args []string, kvStore *sync.Map, typeMapping *sync.Map) Resp3 {
-	if len(args) != 1 {
+type IncrCommand struct {
+	args        []string
+	kvStore     *sync.Map
+	typeMapping *sync.Map
+}
+
+func (c IncrCommand) Execute() Resp3 {
+	if len(c.args) != 1 {
 		return Resp3SimpleError{ErrInvalidArgsNumber}
 	}
-	key := args[0]
+	key := c.args[0]
 
-	actualI, found := typeMapping.Load(key)
+	actualI, found := c.typeMapping.Load(key)
 	if found && actualI.(string) != TypeInt && actualI.(string) != TypeString {
 		return Resp3SimpleError{ErrInvalidType}
 	}
 
-	vI, found := kvStore.Load(key)
+	vI, found := c.kvStore.Load(key)
 	if !found {
-		typeMapping.Store(key, TypeInt)
-		kvStore.Store(key, 1)
+		c.typeMapping.Store(key, TypeInt)
+		c.kvStore.Store(key, 1)
 		return Resp3Int(1)
 	}
 
 	switch v := vI.(type) {
 	case int:
 		v += 1
-		kvStore.Store(key, v)
+		c.kvStore.Store(key, v)
 		return Resp3Int(v)
 	case *StringValue:
 		if v.expiry < time.Now().UnixMilli() && v.expiry != -1 {
-			typeMapping.Store(key, TypeInt)
-			kvStore.Store(key, 1)
+			c.typeMapping.Store(key, TypeInt)
+			c.kvStore.Store(key, 1)
 			return Resp3Int(1)
 		}
 
@@ -120,8 +138,8 @@ func handleIncr(args []string, kvStore *sync.Map, typeMapping *sync.Map) Resp3 {
 		}
 
 		vParsed += 1
-		typeMapping.Store(key, TypeInt)
-		kvStore.Store(key, vParsed)
+		c.typeMapping.Store(key, TypeInt)
+		c.kvStore.Store(key, vParsed)
 		return Resp3Int(vParsed)
 	default:
 		return Resp3SimpleError{ErrInternalError}

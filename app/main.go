@@ -12,11 +12,15 @@ import (
 )
 
 var (
-	ErrUnknownCommand    = errors.New("unknown command")
-	ErrInvalidArgsNumber = errors.New("invalid number of arguments")
-	ErrInvalidCommandArg = errors.New("invalid command argument")
-	ErrInvalidArg        = errors.New("invalid argument")
-	ErrInvalidType       = errors.New("invalid type")
+	ErrUnknownCommand              = errors.New("unknown command")
+	ErrInvalidArgsNumber           = errors.New("invalid number of arguments")
+	ErrInvalidCommandArg           = errors.New("invalid command argument")
+	ErrInvalidArg                  = errors.New("invalid argument")
+	ErrInvalidType                 = errors.New("invalid type")
+	ErrNestedTransactionNotAllowed = errors.New("ERR MULTI calls can not be nested")
+	ErrBlockingOperationNotAllowed = errors.New("ERR blocking operations are not allowed in TX")
+	ErrExecNoMulti                 = errors.New("EXEC without MULTI")
+	ErrDiscardNoMulti              = errors.New("DISCARD without MULTI")
 
 	TypeNone   = "none"
 	TypeString = "string"
@@ -64,27 +68,40 @@ func deleteKeyType(k string, typeMapping *sync.Map) {
 	typeMapping.Delete(k)
 }
 
-func handlePing(args []string) Resp3 {
-	if len(args) != 0 {
+type PingCommand struct {
+	args []string
+}
+
+func (c PingCommand) Execute() Resp3 {
+	if len(c.args) != 0 {
 		return Resp3SimpleError{ErrInvalidArgsNumber}
 	}
 	return Resp3SimpleString("PONG")
 }
 
-func handleEcho(args []string) Resp3 {
-	if len(args) != 1 {
-		return Resp3SimpleError{ErrInvalidArgsNumber}
-	}
-	return Resp3BulkString(args[0])
+type EchoCommand struct {
+	args []string
 }
 
-func handleType(args []string, typeMapping *sync.Map) Resp3 {
-	if len(args) != 1 {
+func (c EchoCommand) Execute() Resp3 {
+	if len(c.args) != 1 {
+		return Resp3SimpleError{ErrInvalidArgsNumber}
+	}
+	return Resp3BulkString(c.args[0])
+}
+
+type TypeCommand struct {
+	args        []string
+	typeMapping *sync.Map
+}
+
+func (c TypeCommand) Execute() Resp3 {
+	if len(c.args) != 1 {
 		return Resp3SimpleError{ErrInvalidArgsNumber}
 	}
 
-	key := args[0]
-	tI, ok := typeMapping.Load(key)
+	key := c.args[0]
+	tI, ok := c.typeMapping.Load(key)
 	if !ok {
 		return Resp3SimpleString(TypeNone)
 	}
@@ -109,6 +126,16 @@ func (server *Server) ServeForever() error {
 		go func() {
 			defer conn.Close()
 
+			var transaction []Command = nil
+
+			queueOrExecute := func(c Command) Resp3 {
+				if transaction != nil {
+					transaction = append(transaction, c)
+					return QueuedResp
+				}
+				return c.Execute()
+			}
+
 			for {
 				r := bufio.NewReaderSize(conn, 32*1024)
 				args, err := readRequest(r)
@@ -128,38 +155,46 @@ func (server *Server) ServeForever() error {
 				var resp Resp3
 				switch strings.ToUpper(args[0]) {
 				case "PING":
-					resp = handlePing(args[1:])
+					resp = queueOrExecute(PingCommand{args[1:]})
 				case "ECHO":
-					resp = handleEcho(args[1:])
+					resp = queueOrExecute(EchoCommand{args[1:]})
 				case "SET":
-					resp = handleSet(args[1:], kvStore, typeMapping)
+					resp = queueOrExecute(SetCommand{args[1:], kvStore, typeMapping})
 				case "GET":
-					resp = handleGet(args[1:], kvStore, typeMapping)
+					resp = queueOrExecute(GetCommand{args[1:], kvStore, typeMapping})
 				case "INCR":
-					resp = handleIncr(args[1:], kvStore, typeMapping)
+					resp = queueOrExecute(IncrCommand{args[1:], kvStore, typeMapping})
 				case "RPUSH":
-					resp = handleRpush(args[1:], lStore, typeMapping)
+					resp = queueOrExecute(RPushCommand{args[1:], lStore, typeMapping})
 				case "LPUSH":
-					resp = handleLpush(args[1:], lStore, typeMapping)
+					resp = queueOrExecute(LPushCommand{args[1:], lStore, typeMapping})
 				case "BLPOP":
-					resp = handleBlpop(args[1:], lStore, typeMapping)
+					if transaction == nil {
+						resp = BLPopCommand{args[1:], lStore, typeMapping}.Execute()
+					} else {
+						resp = Resp3SimpleError{ErrBlockingOperationNotAllowed}
+					}
 				case "LPOP":
-					resp = handleLpop(args[1:], lStore, typeMapping)
+					resp = queueOrExecute(LPopCommand{args[1:], lStore, typeMapping})
 				case "LRANGE":
-					resp = handleLrange(args[1:], lStore, typeMapping)
+					resp = queueOrExecute(LRangeCommand{args[1:], lStore, typeMapping})
 				case "LLEN":
-					resp = handleLlen(args[1:], lStore, typeMapping)
+					resp = queueOrExecute(LLenCommand{args[1:], lStore, typeMapping})
 				case "XADD":
-					resp = handleXadd(args[1:], streamStore, typeMapping)
+					resp = queueOrExecute(XAddCommand{args[1:], streamStore, typeMapping})
 				case "XRANGE":
-					resp = handleXrange(args[1:], streamStore, typeMapping)
+					resp = queueOrExecute(XRangeCommand{args[1:], streamStore, typeMapping})
 				case "XREAD":
 					if len(args) >= 2 {
 						switch strings.ToUpper(args[1]) {
 						case "STREAMS":
-							resp = handleXread(args[2:], streamStore, typeMapping)
+							resp = queueOrExecute(XReadCommand{args[2:], streamStore, typeMapping})
 						case "BLOCK":
-							resp = handleXreadBlock(args[2:], streamStore, typeMapping)
+							if transaction == nil {
+								resp = XReadBlockCommand{args[2:], streamStore, typeMapping}.Execute()
+							} else {
+								resp = Resp3SimpleError{ErrBlockingOperationNotAllowed}
+							}
 						default:
 							resp = Resp3SimpleError{ErrUnknownCommand}
 						}
@@ -167,7 +202,32 @@ func (server *Server) ServeForever() error {
 						resp = Resp3SimpleError{ErrInvalidArgsNumber}
 					}
 				case "TYPE":
-					resp = handleType(args[1:], typeMapping)
+					resp = queueOrExecute(TypeCommand{args[1:], typeMapping})
+				case "MULTI":
+					if transaction != nil {
+						resp = Resp3SimpleError{ErrNestedTransactionNotAllowed}
+					} else {
+						transaction = make([]Command, 0)
+						resp = OkResp
+					}
+				case "EXEC":
+					if transaction == nil {
+						resp = Resp3SimpleError{ErrExecNoMulti}
+					} else {
+						respArr := Resp3Array{}
+						for _, c := range transaction {
+							resp = append(respArr, c.Execute())
+						}
+						resp = respArr
+						transaction = nil
+					}
+				case "DISCARD":
+					if transaction == nil {
+						resp = Resp3SimpleError{ErrDiscardNoMulti}
+					} else {
+						transaction = nil
+						resp = OkResp
+					}
 				default:
 					resp = Resp3SimpleError{ErrUnknownCommand}
 				}

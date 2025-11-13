@@ -171,134 +171,170 @@ func (lStore *LStore) llen(key string) int {
 	return len(l)
 }
 
-func handleRpush(args []string, lStore *LStore, typeMapping *sync.Map) Resp3 {
-	if len(args) < 2 {
+type RPushCommand struct {
+	args        []string
+	lStore      *LStore
+	typeMapping *sync.Map
+}
+
+func (c RPushCommand) Execute() Resp3 {
+	if len(c.args) < 2 {
 		return Resp3SimpleError{ErrInvalidArgsNumber}
 	}
 
-	lKey := args[0]
-	if !isTypeAllowedForKey(TypeArray, lKey, typeMapping) {
+	lKey := c.args[0]
+	if !isTypeAllowedForKey(TypeArray, lKey, c.typeMapping) {
 		return Resp3SimpleError{ErrInvalidType}
 	}
 
-	lNewValues := args[1:]
+	lNewValues := c.args[1:]
 
-	n := lStore.rpush(lKey, lNewValues...)
-	storeKeyType(lKey, TypeArray, typeMapping)
+	n := c.lStore.rpush(lKey, lNewValues...)
+	storeKeyType(lKey, TypeArray, c.typeMapping)
 	return Resp3Int(n)
 }
 
-func handleLpush(args []string, lStore *LStore, typeMapping *sync.Map) Resp3 {
-	if len(args) < 2 {
+type LPushCommand struct {
+	args        []string
+	lStore      *LStore
+	typeMapping *sync.Map
+}
+
+func (c LPushCommand) Execute() Resp3 {
+	if len(c.args) < 2 {
 		return Resp3SimpleError{ErrInvalidArgsNumber}
 	}
 
-	lKey := args[0]
-	if !isTypeAllowedForKey(TypeArray, lKey, typeMapping) {
+	lKey := c.args[0]
+	if !isTypeAllowedForKey(TypeArray, lKey, c.typeMapping) {
 		return Resp3SimpleError{ErrInvalidType}
 	}
 
-	lNewValues := args[1:]
+	lNewValues := c.args[1:]
 
-	n := lStore.lpush(lKey, lNewValues...)
-	storeKeyType(lKey, TypeArray, typeMapping)
+	n := c.lStore.lpush(lKey, lNewValues...)
+	storeKeyType(lKey, TypeArray, c.typeMapping)
 	return Resp3Int(n)
 }
 
-func handleBlpop(args []string, lStore *LStore, typeMapping *sync.Map) Resp3 {
-	if len(args) != 2 {
+type BLPopCommand struct {
+	args        []string
+	lStore      *LStore
+	typeMapping *sync.Map
+}
+
+func (c BLPopCommand) Execute() Resp3 {
+	if len(c.args) != 2 {
 		return Resp3SimpleError{ErrInvalidArgsNumber}
 	}
-	lKey := args[0]
-	if !isTypeAllowedForKey(TypeArray, lKey, typeMapping) {
+	lKey := c.args[0]
+	if !isTypeAllowedForKey(TypeArray, lKey, c.typeMapping) {
 		return Resp3SimpleError{ErrInvalidType}
 	}
 
-	timeout, err := strconv.ParseFloat(args[1], 64)
+	timeout, err := strconv.ParseFloat(c.args[1], 64)
 	if err != nil {
 		return Resp3SimpleError{ErrInvalidArg}
 	}
 
-	storeKeyType(lKey, TypeArray, typeMapping)
-	res := lStore.blpop(lKey, timeout)
+	storeKeyType(lKey, TypeArray, c.typeMapping)
+	res := c.lStore.blpop(lKey, timeout)
 
 	if len(res) == 0 {
-		deleteKeyType(lKey, typeMapping)
+		deleteKeyType(lKey, c.typeMapping)
 		return NullArrayResp
 	}
 
 	return mapStringsSliceToResp3(res)
 }
 
-func handleLpop(args []string, lStore *LStore, typeMapping *sync.Map) Resp3 {
-	if len(args) < 1 {
+type LPopCommand struct {
+	args        []string
+	lStore      *LStore
+	typeMapping *sync.Map
+}
+
+func (c LPopCommand) Execute() Resp3 {
+	if len(c.args) < 1 {
 		return Resp3SimpleError{ErrInvalidArgsNumber}
 	}
-	lKey := args[0]
-	if !isTypeAllowedForKey(TypeArray, lKey, typeMapping) {
+	lKey := c.args[0]
+	if !isTypeAllowedForKey(TypeArray, lKey, c.typeMapping) {
 		return Resp3SimpleError{ErrInvalidType}
 	}
 
 	n := 1
-	if len(args) == 2 {
-		nArg, err := strconv.Atoi(args[1])
+	if len(c.args) == 2 {
+		nArg, err := strconv.Atoi(c.args[1])
 		n = nArg
 		if err != nil {
 			return Resp3SimpleError{ErrInvalidArg}
 		}
 	}
 
-	res, keyRemoved := lStore.lpop(lKey, n)
+	res, keyRemoved := c.lStore.lpop(lKey, n)
 
 	if len(res) == 0 {
 		return NullBulkStringResp
 	}
 
 	if keyRemoved {
-		deleteKeyType(lKey, typeMapping)
+		deleteKeyType(lKey, c.typeMapping)
 	}
 
-	if len(args) == 1 {
+	if len(c.args) == 1 {
 		return Resp3BulkString(res[0])
 	}
 
 	return mapStringsSliceToResp3(res)
 }
 
-func handleLrange(args []string, lStore *LStore, typeMapping *sync.Map) Resp3 {
-	if len(args) != 3 {
+type LRangeCommand struct {
+	args        []string
+	lStore      *LStore
+	typeMapping *sync.Map
+}
+
+func (c LRangeCommand) Execute() Resp3 {
+	if len(c.args) != 3 {
 		return Resp3SimpleError{ErrInvalidArgsNumber}
 	}
 
-	lKey := args[0]
-	if !isTypeAllowedForKey(TypeArray, lKey, typeMapping) {
+	lKey := c.args[0]
+	if !isTypeAllowedForKey(TypeArray, lKey, c.typeMapping) {
 		return Resp3SimpleError{ErrInvalidType}
 	}
 
-	start, err := strconv.Atoi(args[1])
+	start, err := strconv.Atoi(c.args[1])
 	if err != nil {
 		return Resp3SimpleError{ErrInvalidArg}
 	}
 
-	stop, err := strconv.Atoi(args[2])
+	stop, err := strconv.Atoi(c.args[2])
 	if err != nil {
 		return Resp3SimpleError{ErrInvalidArg}
 	}
 
-	res := lStore.lrange(lKey, start, stop)
+	res := c.lStore.lrange(lKey, start, stop)
 	return mapStringsSliceToResp3(res)
 }
 
-func handleLlen(args []string, lStore *LStore, typeMapping *sync.Map) Resp3 {
-	if len(args) != 1 {
+type LLenCommand struct {
+	args        []string
+	lStore      *LStore
+	typeMapping *sync.Map
+}
+
+func (c LLenCommand) Execute() Resp3 {
+	if len(c.args) != 1 {
 		return Resp3SimpleError{ErrInvalidArgsNumber}
 	}
 
-	lKey := args[0]
-	if !isTypeAllowedForKey(TypeArray, lKey, typeMapping) {
+	lKey := c.args[0]
+	if !isTypeAllowedForKey(TypeArray, lKey, c.typeMapping) {
 		return Resp3SimpleError{ErrInvalidType}
 	}
 
-	l := lStore.llen(lKey)
+	l := c.lStore.llen(lKey)
 	return Resp3Int(l)
 }
