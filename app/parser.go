@@ -8,12 +8,13 @@ import (
 )
 
 var (
-	ErrLineTooLong    = errors.New("line too long")
-	ErrIncompleteLine = errors.New("incomplete line at EOF")
-	ErrBadDelimiter   = errors.New("bad line delimeter, must be CRLF")
-	ErrBadArray       = errors.New("malformed array")
-	ErrBadString      = errors.New("malformed bulk string")
-	ErrInternalError  = errors.New("internal server error")
+	ErrLineTooLong     = errors.New("line too long")
+	ErrIncompleteLine  = errors.New("incomplete line at EOF")
+	ErrBadDelimiter    = errors.New("bad line delimeter, must be CRLF")
+	ErrBadArray        = errors.New("malformed array")
+	ErrBadSimpleString = errors.New("malformed simple string")
+	ErrBadBulkString   = errors.New("malformed bulk string")
+	ErrInternalError   = errors.New("internal server error")
 )
 
 func readCRLFLine(r *bufio.Reader) ([]byte, error) {
@@ -43,12 +44,12 @@ func readBulkString(r *bufio.Reader) (string, error) {
 	}
 
 	if len(pref) < 2 || pref[0] != '$' {
-		return "", ErrBadString
+		return "", ErrBadBulkString
 	}
 
 	strBSize, err := strconv.Atoi(string(pref[1:]))
 	if err != nil {
-		return "", ErrBadString
+		return "", ErrBadBulkString
 	}
 
 	strB, err := readCRLFLine(r)
@@ -57,7 +58,7 @@ func readBulkString(r *bufio.Reader) (string, error) {
 	}
 
 	if len(strB) != strBSize {
-		return "", ErrBadString
+		return "", ErrBadBulkString
 	}
 
 	return string(strB), nil
@@ -90,4 +91,17 @@ func readRequest(r *bufio.Reader) ([]string, error) {
 	}
 
 	return args, nil
+}
+
+func readSimpleStringResponse(r *bufio.Reader) (string, error) {
+	s, err := readCRLFLine(r)
+	if err != nil {
+		return "", err
+	}
+
+	if len(s) < 2 || s[0] != '+' {
+		return "", ErrBadSimpleString
+	}
+
+	return string(s[1:]), nil
 }

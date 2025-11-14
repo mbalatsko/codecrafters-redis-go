@@ -35,15 +35,17 @@ var (
 )
 
 type Server struct {
-	Addr     string
-	Role     string
-	Listener net.Listener
+	Addr             string
+	Port             int
+	Role             string
+	Listener         net.Listener
 	MasterConnection *net.Conn
 }
 
-func newServer(addr string, role string) *Server {
+func newServer(addr string, port int, role string) *Server {
 	return &Server{
 		Addr: addr,
+		Port: port,
 		Role: role,
 	}
 }
@@ -65,12 +67,43 @@ func (server *Server) ConnectToMaster(addr string) error {
 		return err
 	}
 	server.MasterConnection = &conn
+	r := bufio.NewReaderSize(conn, 32*1024)
 
 	_, err = conn.Write([]byte(Resp3Array{Resp3BulkString("PING")}.Resp3String()))
 	if err != nil {
 		log.Println("Error writing to connection: ", err.Error())
 		return err
 	}
+	resp, err := readSimpleStringResponse(r)
+	if err != nil || resp != "PONG" {
+		return err
+	}
+
+	_, err = conn.Write([]byte(
+		Resp3Array{Resp3BulkString("REPLCONF"), Resp3BulkString("listening-port"), Resp3BulkString(fmt.Sprintf("%d", server.Port))}.Resp3String(),
+	))
+	if err != nil {
+		log.Println("Error writing to connection: ", err.Error())
+		return err
+	}
+
+	resp, err = readSimpleStringResponse(r)
+	if err != nil || resp != "OK" {
+		return err
+	}
+
+	_, err = conn.Write([]byte(
+		Resp3Array{Resp3BulkString("REPLCONF"), Resp3BulkString("capa"), Resp3BulkString("psync2")}.Resp3String(),
+	))
+	if err != nil {
+		log.Println("Error writing to connection: ", err.Error())
+		return err
+	}
+	resp, err = readSimpleStringResponse(r)
+	if err != nil || resp != "OK" {
+		return err
+	}
+
 	return nil
 }
 
@@ -144,7 +177,7 @@ func (c InfoCommand) Execute() Resp3 {
 	var sb strings.Builder
 	sb.WriteString(fmt.Sprintf("role:%s\n", c.role))
 	sb.WriteString("master_replid:8371b4fb1155b71f4a04d3e1bc3e18c4a990aeeb")
-    sb.WriteString("master_repl_offset:0")
+	sb.WriteString("master_repl_offset:0")
 
 	return Resp3BulkString(sb.String())
 }
@@ -288,7 +321,7 @@ func (server *Server) ServeForever() error {
 func main() {
 	portPtr := flag.Int("port", 6379, "server port number")
 	var replicaOf string
-    flag.StringVar(&replicaOf, "replicaof", "", "address of master node")
+	flag.StringVar(&replicaOf, "replicaof", "", "address of master node")
 	flag.Parse()
 
 	addr := fmt.Sprintf("0.0.0.0:%d", *portPtr)
@@ -297,7 +330,7 @@ func main() {
 	if replicaOf != "" {
 		role = RoleSlave
 	}
-	server := newServer(addr, role)
+	server := newServer(addr, *portPtr, role)
 
 	if role == RoleSlave {
 		err := server.ConnectToMaster(strings.ReplaceAll(replicaOf, " ", ":"))
