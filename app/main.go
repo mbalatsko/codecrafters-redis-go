@@ -24,6 +24,8 @@ var (
 	ErrExecNoMulti                 = errors.New("ERR EXEC without MULTI")
 	ErrDiscardNoMulti              = errors.New("ERR DISCARD without MULTI")
 
+	ErrInvalidReplicationMessage = errors.New("invalid replication message")
+
 	TypeNone   = "none"
 	TypeString = "string"
 	TypeInt    = "int"
@@ -32,6 +34,8 @@ var (
 
 	RoleMaster = "master"
 	RoleSlave  = "slave"
+
+	MasterReplId = "8371b4fb1155b71f4a04d3e1bc3e18c4a990aeeb"
 )
 
 type Server struct {
@@ -188,10 +192,32 @@ func (c InfoCommand) Execute() Resp3 {
 
 	var sb strings.Builder
 	sb.WriteString(fmt.Sprintf("role:%s\n", c.role))
-	sb.WriteString("master_replid:8371b4fb1155b71f4a04d3e1bc3e18c4a990aeeb")
+	sb.WriteString(fmt.Sprintf("master_replid:%s", MasterReplId))
 	sb.WriteString("master_repl_offset:0")
 
 	return Resp3BulkString(sb.String())
+}
+
+func SyncWithReplica(conn *net.Conn) error {
+	_, err := (*conn).Write([]byte(
+		Resp3SimpleString("OK").Resp3String(),
+	))
+	if err != nil {
+		log.Println("Error writing to connection: ", err.Error())
+		return err
+	}
+
+	r := bufio.NewReaderSize(*conn, 32*1024)
+	args, err := readRequest(r)
+	if err != nil {
+		log.Println("Error reading from connection: ", err.Error())
+		return err
+	}
+	if len(args) == 0 || args[0] != "REPLCONF" {
+		return ErrInvalidReplicationMessage
+	}
+
+	return nil
 }
 
 func (server *Server) ServeForever() error {
@@ -212,6 +238,7 @@ func (server *Server) ServeForever() error {
 		go func() {
 			defer conn.Close()
 
+			var prevCommand Command
 			var transaction []Command = nil
 
 			queueOrExecute := func(c Command) Resp3 {
@@ -219,6 +246,7 @@ func (server *Server) ServeForever() error {
 					transaction = append(transaction, c)
 					return QueuedResp
 				}
+				prevCommand = c
 				return c.Execute()
 			}
 
@@ -244,6 +272,14 @@ func (server *Server) ServeForever() error {
 					resp = queueOrExecute(PingCommand{args[1:]})
 				case "ECHO":
 					resp = queueOrExecute(EchoCommand{args[1:]})
+				case "REPLCONF":
+					switch prevCommand.(type) {
+					case PingCommand:
+						err = SyncWithReplica(&conn)
+						resp = OkResp
+					default:
+						resp = Resp3SimpleError{ErrInvalidReplicationMessage}
+					}
 				case "SET":
 					resp = queueOrExecute(SetCommand{args[1:], kvStore, typeMapping})
 				case "GET":
