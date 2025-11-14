@@ -217,6 +217,31 @@ func SyncWithReplica(conn *net.Conn) error {
 		return ErrInvalidReplicationMessage
 	}
 
+	_, err = (*conn).Write([]byte(
+		Resp3SimpleString("OK").Resp3String(),
+	))
+	if err != nil {
+		log.Println("Error writing to connection: ", err.Error())
+		return err
+	}
+
+	args, err = readRequest(r)
+	if err != nil {
+		log.Println("Error reading from connection: ", err.Error())
+		return err
+	}
+	if len(args) == 0 || args[0] != "PSYNC" {
+		return ErrInvalidReplicationMessage
+	}
+
+	_, err = (*conn).Write([]byte(
+		Resp3SimpleString(fmt.Sprintf("FULLRESYNC %s 0", MasterReplId)).Resp3String(),
+	))
+	if err != nil {
+		log.Println("Error writing to connection: ", err.Error())
+		return err
+	}
+
 	return nil
 }
 
