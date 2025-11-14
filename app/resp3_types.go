@@ -1,6 +1,9 @@
 package main
 
-import "fmt"
+import (
+	"encoding/hex"
+	"fmt"
+)
 
 var (
 	NullBulkStringResp = Resp3NullBulkString{}
@@ -67,4 +70,13 @@ func mapStringsSliceToResp3(a []string) Resp3Array {
 		items[i] = Resp3BulkString(v)
 	}
 	return items
+}
+
+func rdbHexToResp3(s string) ([]byte, error) {
+	data, err := hex.DecodeString(s)
+	if err != nil {
+		return nil, err
+	}
+
+	return append([]byte(fmt.Sprintf("$%d\r\n", len(data))), data...), nil
 }
