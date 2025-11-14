@@ -104,6 +104,18 @@ func (server *Server) ConnectToMaster(addr string) error {
 		return err
 	}
 
+	_, err = conn.Write([]byte(
+		Resp3Array{Resp3BulkString("PSYNC"), Resp3BulkString("?"), Resp3BulkString("-1")}.Resp3String(),
+	))
+	if err != nil {
+		log.Println("Error writing to connection: ", err.Error())
+		return err
+	}
+	_, err = readSimpleStringResponse(r)
+	if err != nil {
+		return err
+	}
+
 	return nil
 }
 
