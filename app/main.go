@@ -24,11 +24,15 @@ var (
 	ErrExecNoMulti                 = errors.New("ERR EXEC without MULTI")
 	ErrDiscardNoMulti              = errors.New("ERR DISCARD without MULTI")
 
-	TypeNone   = "none"
-	TypeString = "string"
-	TypeInt    = "int"
-	TypeArray  = "array"
-	TypeStream = "stream"
+	TypeNone    = "none"
+	TypeString  = "string"
+	TypeInt     = "int"
+	TypeArray   = "array"
+	TypeStream  = "stream"
+	TypeChannel = "channel"
+
+	ModeNormal     = "normal"
+	ModeSubscribed = "subscribed"
 )
 
 type Server struct {
@@ -116,6 +120,7 @@ func (server *Server) ServeForever() error {
 	kvStore := new(sync.Map)
 	lStore := newLStore()
 	streamStore := newStreamStore()
+	channelStore := newChannelStore()
 
 	for {
 		conn, err := server.Listener.Accept()
@@ -127,6 +132,7 @@ func (server *Server) ServeForever() error {
 
 		go func() {
 			defer conn.Close()
+			defer removeAddrFromChannelStore(conn.RemoteAddr().String(), channelStore, typeMapping)
 
 			var transaction []Command = nil
 
@@ -137,6 +143,8 @@ func (server *Server) ServeForever() error {
 				}
 				return c.Execute()
 			}
+
+			mode := ModeNormal
 
 			for {
 				r := bufio.NewReaderSize(conn, 32*1024)
@@ -155,83 +163,113 @@ func (server *Server) ServeForever() error {
 				}
 
 				var resp Resp3
-				switch strings.ToUpper(args[0]) {
-				case "PING":
-					resp = queueOrExecute(PingCommand{args[1:]})
-				case "ECHO":
-					resp = queueOrExecute(EchoCommand{args[1:]})
-				case "SET":
-					resp = queueOrExecute(SetCommand{args[1:], kvStore, typeMapping})
-				case "GET":
-					resp = queueOrExecute(GetCommand{args[1:], kvStore, typeMapping})
-				case "INCR":
-					resp = queueOrExecute(IncrCommand{args[1:], kvStore, typeMapping})
-				case "RPUSH":
-					resp = queueOrExecute(RPushCommand{args[1:], lStore, typeMapping})
-				case "LPUSH":
-					resp = queueOrExecute(LPushCommand{args[1:], lStore, typeMapping})
-				case "BLPOP":
-					if transaction == nil {
-						resp = BLPopCommand{args[1:], lStore, typeMapping}.Execute()
-					} else {
-						resp = Resp3SimpleError{ErrBlockingOperationNotAllowed}
-					}
-				case "LPOP":
-					resp = queueOrExecute(LPopCommand{args[1:], lStore, typeMapping})
-				case "LRANGE":
-					resp = queueOrExecute(LRangeCommand{args[1:], lStore, typeMapping})
-				case "LLEN":
-					resp = queueOrExecute(LLenCommand{args[1:], lStore, typeMapping})
-				case "XADD":
-					resp = queueOrExecute(XAddCommand{args[1:], streamStore, typeMapping})
-				case "XRANGE":
-					resp = queueOrExecute(XRangeCommand{args[1:], streamStore, typeMapping})
-				case "XREAD":
-					if len(args) >= 2 {
-						switch strings.ToUpper(args[1]) {
-						case "STREAMS":
-							resp = queueOrExecute(XReadCommand{args[2:], streamStore, typeMapping})
-						case "BLOCK":
-							if transaction == nil {
-								resp = XReadBlockCommand{args[2:], streamStore, typeMapping}.Execute()
-							} else {
-								resp = Resp3SimpleError{ErrBlockingOperationNotAllowed}
+
+				switch mode {
+				case ModeNormal:
+					switch strings.ToUpper(args[0]) {
+					case "PING":
+						resp = queueOrExecute(PingCommand{args[1:]})
+					case "ECHO":
+						resp = queueOrExecute(EchoCommand{args[1:]})
+					case "SET":
+						resp = queueOrExecute(SetCommand{args[1:], kvStore, typeMapping})
+					case "GET":
+						resp = queueOrExecute(GetCommand{args[1:], kvStore, typeMapping})
+					case "INCR":
+						resp = queueOrExecute(IncrCommand{args[1:], kvStore, typeMapping})
+					case "RPUSH":
+						resp = queueOrExecute(RPushCommand{args[1:], lStore, typeMapping})
+					case "LPUSH":
+						resp = queueOrExecute(LPushCommand{args[1:], lStore, typeMapping})
+					case "BLPOP":
+						if transaction == nil {
+							resp = BLPopCommand{args[1:], lStore, typeMapping}.Execute()
+						} else {
+							resp = Resp3SimpleError{ErrBlockingOperationNotAllowed}
+						}
+					case "LPOP":
+						resp = queueOrExecute(LPopCommand{args[1:], lStore, typeMapping})
+					case "LRANGE":
+						resp = queueOrExecute(LRangeCommand{args[1:], lStore, typeMapping})
+					case "LLEN":
+						resp = queueOrExecute(LLenCommand{args[1:], lStore, typeMapping})
+					case "XADD":
+						resp = queueOrExecute(XAddCommand{args[1:], streamStore, typeMapping})
+					case "XRANGE":
+						resp = queueOrExecute(XRangeCommand{args[1:], streamStore, typeMapping})
+					case "XREAD":
+						if len(args) >= 2 {
+							switch strings.ToUpper(args[1]) {
+							case "STREAMS":
+								resp = queueOrExecute(XReadCommand{args[2:], streamStore, typeMapping})
+							case "BLOCK":
+								if transaction == nil {
+									resp = XReadBlockCommand{args[2:], streamStore, typeMapping}.Execute()
+								} else {
+									resp = Resp3SimpleError{ErrBlockingOperationNotAllowed}
+								}
+							default:
+								resp = Resp3SimpleError{ErrUnknownCommand}
 							}
-						default:
-							resp = Resp3SimpleError{ErrUnknownCommand}
+						} else {
+							resp = Resp3SimpleError{ErrInvalidArgsNumber}
 						}
-					} else {
-						resp = Resp3SimpleError{ErrInvalidArgsNumber}
-					}
-				case "TYPE":
-					resp = queueOrExecute(TypeCommand{args[1:], typeMapping})
-				case "MULTI":
-					if transaction != nil {
-						resp = Resp3SimpleError{ErrNestedTransactionNotAllowed}
-					} else {
-						transaction = make([]Command, 0)
-						resp = OkResp
-					}
-				case "EXEC":
-					if transaction == nil {
-						resp = Resp3SimpleError{ErrExecNoMulti}
-					} else {
-						respArr := Resp3Array{}
-						for _, c := range transaction {
-							respArr = append(respArr, c.Execute())
+					case "TYPE":
+						resp = queueOrExecute(TypeCommand{args[1:], typeMapping})
+					case "SUBSCRIBE":
+						if transaction != nil {
+							resp = Resp3SimpleError{ErrBlockingOperationNotAllowed}
+						} else {
+							resp = SubCommand{args[1:], &conn, channelStore, typeMapping}.Execute()
+							mode = ModeSubscribed
 						}
-						resp = respArr
-						transaction = nil
+					case "MULTI":
+						if transaction != nil {
+							resp = Resp3SimpleError{ErrNestedTransactionNotAllowed}
+						} else {
+							transaction = make([]Command, 0)
+							resp = OkResp
+						}
+					case "EXEC":
+						if transaction == nil {
+							resp = Resp3SimpleError{ErrExecNoMulti}
+						} else {
+							respArr := Resp3Array{}
+							for _, c := range transaction {
+								respArr = append(respArr, c.Execute())
+							}
+							resp = respArr
+							transaction = nil
+						}
+					case "DISCARD":
+						if transaction == nil {
+							resp = Resp3SimpleError{ErrDiscardNoMulti}
+						} else {
+							transaction = nil
+							resp = OkResp
+						}
+					default:
+						resp = Resp3SimpleError{ErrUnknownCommand}
 					}
-				case "DISCARD":
-					if transaction == nil {
-						resp = Resp3SimpleError{ErrDiscardNoMulti}
-					} else {
-						transaction = nil
-						resp = OkResp
+				case ModeSubscribed:
+					switch strings.ToUpper(args[0]) {
+					case "PING":
+						resp = PingSubCommand{args[1:]}.Execute()
+					case "SUBSCRIBE":
+						resp = SubCommand{args[1:], &conn, channelStore, typeMapping}.Execute()
+					case "UNSUBSCRIBE":
+						resp = UnSubCommand{args[1:], &conn, channelStore, typeMapping}.Execute()
+					case "RESET":
+						removeAddrFromChannelStore(conn.RemoteAddr().String(), channelStore, typeMapping)
+						resp = Resp3SimpleString("RESET")
+						mode = ModeNormal
+					case "QUIT":
+						return
+					default:
+						resp = Resp3SimpleError{
+							errors.New(fmt.Sprintf("ERR Can't execute '%s'", args[0])),
+						}
 					}
-				default:
-					resp = Resp3SimpleError{ErrUnknownCommand}
 				}
 
 				_, err = conn.Write([]byte(resp.Resp3String()))
@@ -247,7 +285,7 @@ func (server *Server) ServeForever() error {
 func main() {
 	portPtr := flag.Int("port", 6379, "server port number")
 	flag.Parse()
-	
+
 	addr := fmt.Sprintf("0.0.0.0:%d", *portPtr)
 
 	server := newServer(addr)
